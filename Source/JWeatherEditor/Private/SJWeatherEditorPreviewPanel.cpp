@@ -6,6 +6,7 @@
 #include "Data/JWeatherFragment.h"
 #include "Data/JWeatherPreset.h"
 #include "Data/JWeatherState.h"
+#include "Data/JWeatherTypes.h"
 #include "Drivers/JWeatherManualDriver.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
@@ -46,23 +47,41 @@ namespace JWeatherPreviewPanelInternal
 	{
 		const TCHAR* Label;
 		const TCHAR* AssetPath;
+		float SuggestedTimeOfDayHours = -1.0f;
 	};
 
 	static const FPresetButtonDef StarterPresets[] =
 	{
-		{ TEXT("Clear"),        TEXT("/JWeather/Presets/DA_JWeather_Clear.DA_JWeather_Clear") },
-		{ TEXT("Overcast"),     TEXT("/JWeather/Presets/DA_JWeather_Overcast.DA_JWeather_Overcast") },
-		{ TEXT("Rain"),         TEXT("/JWeather/Presets/DA_JWeather_Rain.DA_JWeather_Rain") },
-		{ TEXT("Thunderstorm"), TEXT("/JWeather/Presets/DA_JWeather_Thunderstorm.DA_JWeather_Thunderstorm") },
-		{ TEXT("Heavy Snow"),   TEXT("/JWeather/Presets/DA_JWeather_HeavySnow.DA_JWeather_HeavySnow") },
-		{ TEXT("Foggy"),        TEXT("/JWeather/Presets/DA_JWeather_Foggy.DA_JWeather_Foggy") },
+		{ TEXT("Clear"),        TEXT("/JWeather/Presets/DA_JWeather_Clear.DA_JWeather_Clear"),               -1.0f },
+		{ TEXT("Overcast"),     TEXT("/JWeather/Presets/DA_JWeather_Overcast.DA_JWeather_Overcast"),         -1.0f },
+		{ TEXT("Rain"),         TEXT("/JWeather/Presets/DA_JWeather_Rain.DA_JWeather_Rain"),                 -1.0f },
+		{ TEXT("Thunderstorm"), TEXT("/JWeather/Presets/DA_JWeather_Thunderstorm.DA_JWeather_Thunderstorm"), -1.0f },
+		{ TEXT("Heavy Snow"),   TEXT("/JWeather/Presets/DA_JWeather_HeavySnow.DA_JWeather_HeavySnow"),       -1.0f },
+		{ TEXT("Foggy"),        TEXT("/JWeather/Presets/DA_JWeather_Foggy.DA_JWeather_Foggy"),               -1.0f },
 	};
 
 	static const FPresetButtonDef StylizedPresets[] =
 	{
-		{ TEXT("Anime Clear"),  TEXT("/JWeather/Presets/DA_JWeather_AnimeClear.DA_JWeather_AnimeClear") },
-		{ TEXT("Anime Sunset"), TEXT("/JWeather/Presets/DA_JWeather_AnimeSunset.DA_JWeather_AnimeSunset") },
-		{ TEXT("Toon Storm"),   TEXT("/JWeather/Presets/DA_JWeather_ToonStorm.DA_JWeather_ToonStorm") },
+		{ TEXT("Anime Clear"),  TEXT("/JWeather/Presets/DA_JWeather_AnimeClear.DA_JWeather_AnimeClear"),             -1.0f },
+		{ TEXT("Anime Sunset"), TEXT("/JWeather/Presets/DA_JWeather_AnimeSunset.DA_JWeather_AnimeSunset"),           17.4f },
+		{ TEXT("Toon Storm"),   TEXT("/JWeather/Presets/DA_JWeather_ToonStorm.DA_JWeather_ToonStorm"),               -1.0f },
+		{ TEXT("Starry Night"), TEXT("/JWeather/Presets/DA_JWeather_StarryNight.DA_JWeather_StarryNight"),            0.0f },
+		{ TEXT("Rainbow"),      TEXT("/JWeather/Presets/DA_JWeather_AfterRainRainbow.DA_JWeather_AfterRainRainbow"), 16.0f },
+	};
+
+	struct FCloudTypeButtonDef
+	{
+		const TCHAR* Label;
+		EJWeatherCloudType CloudType;
+	};
+
+	static const FCloudTypeButtonDef CloudTypeButtons[] =
+	{
+		{ TEXT("Cumulus"),  EJWeatherCloudType::Cumulus },
+		{ TEXT("Tower"),    EJWeatherCloudType::ToweringCumulonimbus },
+		{ TEXT("Mackerel"), EJWeatherCloudType::AltocumulusMackerel },
+		{ TEXT("Cirrus"),   EJWeatherCloudType::CirrusWisps },
+		{ TEXT("Stratus"),  EJWeatherCloudType::StratusOvercast },
 	};
 
 	static FText SeasonToText(const EJWeatherSeason Season)
@@ -133,6 +152,7 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 			const JWeatherPreviewPanelInternal::FPresetButtonDef& Def = Presets[Index];
 			const FString LabelStr(Def.Label);
 			const FString PathStr(Def.AssetPath);
+			const float SuggestedHours = Def.SuggestedTimeOfDayHours;
 
 			Grid->AddSlot(Index % 3, Index / 3)
 			[
@@ -140,9 +160,9 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 				.HAlign(HAlign_Center)
 				.VAlign(VAlign_Center)
 				.ToolTipText(FText::Format(LOCTEXT("PresetButtonTip", "Load and apply {0}"), FText::FromString(PathStr)))
-				.OnClicked_Lambda([this, PathStr, LabelStr]() -> FReply
+				.OnClicked_Lambda([this, PathStr, LabelStr, SuggestedHours]() -> FReply
 				{
-					ApplyPresetByPath(PathStr, LabelStr);
+					ApplyPresetByPath(PathStr, LabelStr, SuggestedHours);
 					return FReply::Handled();
 				})
 				[
@@ -162,6 +182,52 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 	TSharedRef<SUniformGridPanel> StylizedPresetGrid = BuildPresetGrid(
 		JWeatherPreviewPanelInternal::StylizedPresets,
 		UE_ARRAY_COUNT(JWeatherPreviewPanelInternal::StylizedPresets));
+
+	TSharedRef<SUniformGridPanel> CloudTypeGrid = SNew(SUniformGridPanel)
+		.SlotPadding(FMargin(2.0f, 1.0f));
+	const int32 NumCloudTypes = UE_ARRAY_COUNT(JWeatherPreviewPanelInternal::CloudTypeButtons);
+	for (int32 Index = 0; Index < NumCloudTypes; ++Index)
+	{
+		const JWeatherPreviewPanelInternal::FCloudTypeButtonDef& Def = JWeatherPreviewPanelInternal::CloudTypeButtons[Index];
+		const FString LabelStr(Def.Label);
+		const EJWeatherCloudType TargetCloudType = Def.CloudType;
+
+		CloudTypeGrid->AddSlot(Index, 0)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ContentPadding(FMargin(2.0f, 1.0f))
+			.ButtonColorAndOpacity_Lambda([this, TargetCloudType]() -> FSlateColor
+			{
+				if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+				{
+					const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>();
+					const EJWeatherCloudType CurrentType = Cloud ? Cloud->CloudType : EJWeatherCloudType::Cumulus;
+					if (CurrentType == TargetCloudType)
+					{
+						return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+					}
+				}
+				return FSlateColor(FLinearColor::White);
+			})
+			.ToolTipText(FText::Format(LOCTEXT("CloudTypeButtonTip", "Set cloud type to {0} (FJWeatherCloudFragment::CloudType)."), FText::FromString(LabelStr)))
+			.OnClicked_Lambda([this, TargetCloudType, LabelStr]() -> FReply
+			{
+				ApplyModifiedState([TargetCloudType](FJWeatherState& State)
+				{
+					State.FindOrAddFragment<FJWeatherCloudFragment>().CloudType = TargetCloudType;
+				});
+				LastActionMessage = FText::Format(LOCTEXT("CloudTypeApplied", "Set cloud type to '{0}'."), FText::FromString(LabelStr));
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+				.Text(FText::FromString(LabelStr))
+			]
+		];
+	}
 
 	TSharedRef<SUniformGridPanel> QuickTimeGrid = SNew(SUniformGridPanel)
 		.SlotPadding(FMargin(2.0f, 1.0f));
@@ -339,7 +405,7 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 					SNew(STextBlock)
 					.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
 					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-					.Text(LOCTEXT("SubSectionStylizedPresets", "Stylized Presets"))
+					.Text(LOCTEXT("SubSectionStylizedPresets", "Stylized & Sky Presets"))
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -544,6 +610,21 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
+				.Padding(4.0f, 3.0f, 4.0f, 1.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.Text(LOCTEXT("CloudTypeLabel", "Cloud Type"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f, 1.0f, 2.0f, 3.0f)
+				[
+					CloudTypeGrid
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
 				[
 					BuildSliderRow(
 						LOCTEXT("CloudCoverage", "Cloud Coverage"),
@@ -628,6 +709,93 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 							});
 						},
 						LOCTEXT("StorminessTip", "Cloud darkening/storm factor (FJWeatherCloudFragment::LightAttenuation -> StormClouds)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("CirrusWisps", "Cirrus Wisps"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
+								{
+									return Cloud->CirrusCoverage;
+								}
+							}
+							return 0.2f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherCloudFragment>().CirrusCoverage = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("CirrusWispsTip", "High-altitude cirrus wisps coverage (FJWeatherCloudFragment::CirrusCoverage)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("DoubleRainbow", "Double Rainbow"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherAtmosphereFragment* Atmosphere = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherAtmosphereFragment>())
+								{
+									return Atmosphere->RainbowIntensity;
+								}
+							}
+							return 0.0f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherAtmosphereFragment>().RainbowIntensity = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("DoubleRainbowTip", "Double rainbow arc intensity (FJWeatherAtmosphereFragment::RainbowIntensity)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("GodRays", "God Rays"),
+						0.0f,
+						2.0f,
+						0.02f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherAtmosphereFragment* Atmosphere = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherAtmosphereFragment>())
+								{
+									return Atmosphere->LightShaftBloomScale;
+								}
+							}
+							return 0.35f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherAtmosphereFragment>().LightShaftBloomScale = FMath::Clamp(NewVal, 0.0f, 2.0f);
+							});
+						},
+						LOCTEXT("GodRaysTip", "Light shaft bloom scale / god rays intensity (FJWeatherAtmosphereFragment::LightShaftBloomScale)."))
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -948,6 +1116,35 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 						},
 						LOCTEXT("StarfieldIntensityTip", "Stylized night starfield intensity (0.0..1.0)."))
 				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("MilkyWayIntensity", "Milky Way"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>())
+								{
+									return Stylized->MilkyWayIntensity;
+								}
+							}
+							return 0.85f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherStylizedFragment>().MilkyWayIntensity = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("MilkyWayIntensityTip", "Stylized night Milky Way intensity (FJWeatherStylizedFragment::MilkyWayIntensity)."))
+				]
 			]
 
 			// ---- Storm Cells & Actions ----
@@ -1172,7 +1369,7 @@ void SJWeatherEditorPreviewPanel::RequestViewportRedraw() const
 	}
 }
 
-void SJWeatherEditorPreviewPanel::ApplyPresetByPath(const FString& AssetObjectPath, const FString& DisplayLabel)
+void SJWeatherEditorPreviewPanel::ApplyPresetByPath(const FString& AssetObjectPath, const FString& DisplayLabel, const float SuggestedTimeOfDayHours)
 {
 	UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem();
 	if (!Subsystem)
@@ -1201,6 +1398,17 @@ void SJWeatherEditorPreviewPanel::ApplyPresetByPath(const FString& AssetObjectPa
 
 	Subsystem->SetWeatherPreset(Preset, TransitionDurationSeconds);
 
+	bool bUpdatedTimeOfDay = false;
+	if (SuggestedTimeOfDayHours >= 0.0f)
+	{
+		bool bIsPIE = false;
+		if (AJWeatherDefaultSkyRig* SkyRig = ResolveSkyRig(ResolveTargetWorld(bIsPIE)))
+		{
+			SkyRig->SetTimeOfDayHours(SuggestedTimeOfDayHours);
+			bUpdatedTimeOfDay = true;
+		}
+	}
+
 	// Push immediately when instant scrubbing so the viewport reflects the change without waiting for a tick.
 	if (TransitionDurationSeconds <= 0.0f)
 	{
@@ -1215,10 +1423,21 @@ void SJWeatherEditorPreviewPanel::ApplyPresetByPath(const FString& AssetObjectPa
 	}
 
 	RequestViewportRedraw();
-	LastActionMessage = FText::Format(
-		LOCTEXT("PresetApplied", "Applied '{0}' ({1}s transition)."),
-		FText::FromString(DisplayLabel),
-		FText::AsNumber(TransitionDurationSeconds));
+	if (bUpdatedTimeOfDay)
+	{
+		LastActionMessage = FText::Format(
+			LOCTEXT("PresetAppliedWithTime", "Applied '{0}' ({1}s transition, Time: {2}h)."),
+			FText::FromString(DisplayLabel),
+			FText::AsNumber(TransitionDurationSeconds),
+			FText::FromString(FString::Printf(TEXT("%.1f"), SuggestedTimeOfDayHours)));
+	}
+	else
+	{
+		LastActionMessage = FText::Format(
+			LOCTEXT("PresetApplied", "Applied '{0}' ({1}s transition)."),
+			FText::FromString(DisplayLabel),
+			FText::AsNumber(TransitionDurationSeconds));
+	}
 }
 
 void SJWeatherEditorPreviewPanel::ApplyModifiedState(const TFunctionRef<void(FJWeatherState&)>& Mutator)

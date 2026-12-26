@@ -6,6 +6,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Data/JWeatherFragment.h"
 #include "Engine/DirectionalLight.h"
@@ -386,6 +387,18 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	const FJWeatherCloudFragment* CloudFrag = ResolvedState.FindFragment<FJWeatherCloudFragment>();
 	const FJWeatherWindFragment* WindFrag = ResolvedState.FindFragment<FJWeatherWindFragment>();
 	const FJWeatherLightningFragment* LightningFrag = ResolvedState.FindFragment<FJWeatherLightningFragment>();
+	const FJWeatherStylizedFragment* StylizedFrag = ResolvedState.FindFragment<FJWeatherStylizedFragment>();
+
+	// Show photorealistic sky backdrop dome (behind volumetric clouds) unless stylized anime sky takes over.
+	if (CurrentSkyRig && CurrentSkyRig->SkyBackdropComponent)
+	{
+		const float StylizedBlend = StylizedFrag ? StylizedFrag->StylizedBlend : 0.0f;
+		const bool bShowBackdrop = (StylizedBlend < 0.5f);
+		if (CurrentSkyRig->SkyBackdropComponent->GetVisibleFlag() != bShowBackdrop)
+		{
+			CurrentSkyRig->SkyBackdropComponent->SetVisibility(bShowBackdrop);
+		}
+	}
 
 	const FLinearColor AtmosphereTint = AtmoFrag ? AtmoFrag->AtmosphereTint : FLinearColor::White;
 
@@ -447,17 +460,18 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	{
 		const float SkyLightMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->SkyLightIntensityMultiplier) : 1.0f;
 		const float DayTargetSkyLight = FMath::Max(0.0f, CachedBaseSkyLightIntensity * SkyLightMult);
-		const float NightTargetSkyLight = NightSkyLightMin * (0.35f + 0.65f * MoonPhase);
+		const float NightFloor = FMath::Max(NightSkyLightMin, 0.12f);
+		const float NightTargetSkyLight = NightFloor * (0.4f + 0.6f * MoonPhase);
 		const float TargetSkyLightIntensity = FMath::Max(
 			0.0f,
 			FMath::Lerp(DayTargetSkyLight, NightTargetSkyLight, NightFactor) + FlashBoost);
 		SkyLight->SetIntensity(TargetSkyLightIntensity);
 
-		const FLinearColor NightSkyLightTint(0.22f, 0.34f, 0.62f, 1.0f);
+		const FLinearColor NightSkyLightTint(0.28f, 0.38f, 0.68f, 1.0f);
 		SkyLight->SetLightColor(FMath::Lerp(AtmosphereTint, NightSkyLightTint * AtmosphereTint, NightFactor));
 	}
 
-	// Directional lights (Sun/Moon) — fast-path SetIntensity / SetLightColor only (no shadow-dirtying setters).
+	// Directional lights (Sun/Moon) — fast-path SetIntensity / SetLightColor + guarded light shaft updates.
 	const float BaseSun = CurrentSkyRig ? CurrentSkyRig->BaseSunIntensity : CachedBaseSunIntensity;
 	const float BaseMoon = CurrentSkyRig ? CurrentSkyRig->BaseMoonIntensity : CachedBaseMoonIntensity;
 
@@ -469,6 +483,21 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			: FMath::Max(0.0f, BaseSun * SunMult * SunHorizonFactor + FlashBoost);
 		SunLight->SetIntensity(TargetSunIntensity);
 		SunLight->SetLightColor(AtmosphereTint, true);
+
+		const bool bEnableShafts = AtmoFrag ? AtmoFrag->bEnableLightShafts : true;
+		const float TargetBloomScale = AtmoFrag ? FMath::Clamp(AtmoFrag->LightShaftBloomScale, 0.0f, 2.0f) : 0.35f;
+		if (static_cast<bool>(SunLight->bEnableLightShaftBloom) != bEnableShafts)
+		{
+			SunLight->SetEnableLightShaftBloom(bEnableShafts);
+		}
+		if (static_cast<bool>(SunLight->bEnableLightShaftOcclusion) != bEnableShafts)
+		{
+			SunLight->SetEnableLightShaftOcclusion(bEnableShafts);
+		}
+		if (FMath::Abs(SunLight->BloomScale - TargetBloomScale) > 0.01f)
+		{
+			SunLight->SetBloomScale(TargetBloomScale);
+		}
 	}
 
 	if (UDirectionalLightComponent* MoonLight = BoundMoonLight.Get())
@@ -525,13 +554,74 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 				const float StormFactor = FMath::Clamp(CloudFrag->LightAttenuation, 0.0f, 1.0f);
 				CloudMID->SetScalarParameterValue(StormCloudsParamName, StormFactor);
 			}
+			const float NightCloudVis = FMath::Clamp(CloudFrag->NightCloudVisibility, 0.0f, 2.0f);
 			if (!CloudAlbedoParamName.IsNone())
 			{
-				const float MoonCloudScale = 0.25f + 0.75f * MoonPhase;
-				const FLinearColor NightCloudAlbedo(0.06f * MoonCloudScale, 0.09f * MoonCloudScale, 0.18f * MoonCloudScale, 1.0f);
+				const float MoonCloudScale = (0.35f + 0.65f * MoonPhase) * NightCloudVis;
+				const FLinearColor NightCloudAlbedo(0.38f * MoonCloudScale, 0.46f * MoonCloudScale, 0.72f * MoonCloudScale, 1.0f);
 				FLinearColor CloudAlbedo = FMath::Lerp(CloudFrag->CloudTint, NightCloudAlbedo, NightFactor);
 				CloudAlbedo.A = 0.5f;
 				CloudMID->SetVectorParameterValue(CloudAlbedoParamName, CloudAlbedo);
+			}
+			if (!StormAlbedoParamName.IsNone())
+			{
+				const FLinearColor DayStormAlbedo(0.18f, 0.20f, 0.24f, 1.0f);
+				const FLinearColor NightStormAlbedo(0.22f * NightCloudVis, 0.24f * NightCloudVis, 0.40f * NightCloudVis, 1.0f);
+				FLinearColor StormAlbedo = FMath::Lerp(DayStormAlbedo, NightStormAlbedo, NightFactor);
+				StormAlbedo.A = 1.0f;
+				CloudMID->SetVectorParameterValue(StormAlbedoParamName, StormAlbedo);
+			}
+			if (!MultiscatterParamName.IsNone())
+			{
+				const FLinearColor DayMultiscatter(0.5f, 0.5f, 0.25f, 1.0f);
+				const FLinearColor NightMultiscatter(0.75f, 0.45f, 0.25f, 1.0f);
+				CloudMID->SetVectorParameterValue(
+					MultiscatterParamName,
+					FMath::Lerp(DayMultiscatter, NightMultiscatter, NightFactor));
+			}
+
+			// Multi-cloud type shaping on m_SimpleVolumetricCloud_Inst
+			FLinearColor CloudTypeVec(1.0f, 0.3f, 0.2f, 1.8f);
+			FLinearColor CloudTypeMaskVec(0.8f, 0.2f, 0.0f, 1.0f);
+			float BaseGlobalScale = 256.0f;
+			switch (CloudFrag->CloudType)
+			{
+			case EJWeatherCloudType::ToweringCumulonimbus:
+				CloudTypeVec = FLinearColor(0.3f, 1.0f, 0.4f, 3.0f);
+				CloudTypeMaskVec = FLinearColor(0.2f, 1.0f, 0.2f, 1.0f);
+				BaseGlobalScale = 200.0f;
+				break;
+			case EJWeatherCloudType::AltocumulusMackerel:
+				CloudTypeVec = FLinearColor(0.2f, 0.2f, 1.0f, 1.2f);
+				CloudTypeMaskVec = FLinearColor(0.1f, 0.1f, 1.0f, 1.0f);
+				BaseGlobalScale = 140.0f;
+				break;
+			case EJWeatherCloudType::CirrusWisps:
+				CloudTypeVec = FLinearColor(0.1f, 0.1f, 0.8f, 0.7f);
+				CloudTypeMaskVec = FLinearColor(0.0f, 0.0f, 0.8f, 0.6f);
+				BaseGlobalScale = 340.0f;
+				break;
+			case EJWeatherCloudType::StratusOvercast:
+				CloudTypeVec = FLinearColor(0.8f, 0.8f, 0.8f, 1.4f);
+				CloudTypeMaskVec = FLinearColor(0.5f, 0.5f, 0.5f, 1.0f);
+				BaseGlobalScale = 300.0f;
+				break;
+			case EJWeatherCloudType::Cumulus:
+			default:
+				break;
+			}
+			const float ScaleMult = FMath::Max(0.25f, CloudFrag->CloudScaleMultiplier);
+			if (!CloudTypeParamName.IsNone())
+			{
+				CloudMID->SetVectorParameterValue(CloudTypeParamName, CloudTypeVec);
+			}
+			if (!CloudTypeMaskParamName.IsNone())
+			{
+				CloudMID->SetVectorParameterValue(CloudTypeMaskParamName, CloudTypeMaskVec);
+			}
+			if (!CloudGlobalScaleParamName.IsNone())
+			{
+				CloudMID->SetScalarParameterValue(CloudGlobalScaleParamName, BaseGlobalScale / ScaleMult);
 			}
 
 			if (WindFrag && !WindControlsParamName.IsNone())

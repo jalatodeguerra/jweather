@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/JWeatherTypes.h"
 #include "GameplayTagContainer.h"
 #include "JWeatherFragment.generated.h"
 
@@ -56,6 +57,15 @@ struct JWEATHERCORE_API FJWeatherAtmosphereFragment : public FJWeatherFragment
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Atmosphere")
 	FLinearColor AtmosphereTint = FLinearColor::White;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Atmosphere")
+	bool bEnableLightShafts = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Atmosphere", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float LightShaftBloomScale = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Atmosphere", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float RainbowIntensity = 0.0f;
+
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 };
 
@@ -84,6 +94,18 @@ struct JWEATHERCORE_API FJWeatherCloudFragment : public FJWeatherFragment
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
 	FLinearColor CloudTint = FLinearColor::White;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	EJWeatherCloudType CloudType = EJWeatherCloudType::Cumulus;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float CirrusCoverage = 0.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.25", ClampMax = "4.0"))
+	float CloudScaleMultiplier = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float NightCloudVisibility = 0.65f;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 };
@@ -313,6 +335,9 @@ struct JWEATHERCORE_API FJWeatherStylizedFragment : public FJWeatherFragment
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float StarfieldIntensity = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float MilkyWayIntensity = 0.85f;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 };

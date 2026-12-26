@@ -43,6 +43,12 @@ namespace FJWeatherMPCParams
 	static const FName JW_CloudEdgeCrispness(TEXT("JW_CloudEdgeCrispness"));
 	static const FName JW_RimLightStrength(TEXT("JW_RimLightStrength"));
 	static const FName JW_StarfieldIntensity(TEXT("JW_StarfieldIntensity"));
+	static const FName JW_CloudType(TEXT("JW_CloudType"));
+	static const FName JW_CirrusCoverage(TEXT("JW_CirrusCoverage"));
+	static const FName JW_CloudScaleMultiplier(TEXT("JW_CloudScaleMultiplier"));
+	static const FName JW_NightCloudVisibility(TEXT("JW_NightCloudVisibility"));
+	static const FName JW_RainbowIntensity(TEXT("JW_RainbowIntensity"));
+	static const FName JW_MilkyWayIntensity(TEXT("JW_MilkyWayIntensity"));
 
 	// Vectors
 	static const FName JW_WindDirection(TEXT("JW_WindDirection"));

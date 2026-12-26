@@ -35,7 +35,9 @@ public class JWeatherEditor : ModuleRules
 				"ToolMenus",
 				"LevelEditor",
 				"WorkspaceMenuStructure",
-				"InputCore"
+				"InputCore",
+				"ImageWrapper",
+				"Projects"
 			}
 		);
 	}

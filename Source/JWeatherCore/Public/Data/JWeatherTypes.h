@@ -13,6 +13,16 @@ enum class EJWeatherBlendMode : uint8
 	Multiply
 };
 
+UENUM(BlueprintType)
+enum class EJWeatherCloudType : uint8
+{
+	Cumulus,
+	ToweringCumulonimbus,
+	AltocumulusMackerel,
+	CirrusWisps,
+	StratusOvercast
+};
+
 USTRUCT(BlueprintType)
 struct JWEATHERCORE_API FJWeatherSurfaceSimState
 {

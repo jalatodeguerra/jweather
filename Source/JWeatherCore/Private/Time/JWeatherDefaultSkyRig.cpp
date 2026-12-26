@@ -47,6 +47,12 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 	SunLightComponent->AtmosphereSunLightIndex = 0;
 	SunLightComponent->ForwardShadingPriority = 1;
 	SunLightComponent->bCastCloudShadows = true;
+	SunLightComponent->bEnableLightShaftOcclusion = true;
+	SunLightComponent->bEnableLightShaftBloom = true;
+	SunLightComponent->BloomScale = 0.35f;
+	SunLightComponent->BloomThreshold = 0.5f;
+	SunLightComponent->BloomMaxBrightness = 4.0f;
+	SunLightComponent->OcclusionMaskDarkness = 0.25f;
 	SunLightComponent->Intensity = BaseSunIntensity;
 
 	MoonLightComponent = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("MoonLightComponent"));
@@ -81,13 +87,26 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 	MoonDiscComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	MoonDiscComponent->bVisibleInRayTracing = false;
 
+	SkyBackdropComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SkyBackdropComponent"));
+	SkyBackdropComponent->SetupAttachment(SceneRoot);
+	SkyBackdropComponent->SetMobility(EComponentMobility::Movable);
+	SkyBackdropComponent->SetRelativeScale3D(FVector(12000.0f));
+	SkyBackdropComponent->SetCastShadow(false);
+	SkyBackdropComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SkyBackdropComponent->bVisibleInRayTracing = false;
+	SkyBackdropComponent->bAffectDynamicIndirectLighting = false;
+	SkyBackdropComponent->bAffectDistanceFieldLighting = false;
+	SkyBackdropComponent->TranslucencySortPriority = -100;
+
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMeshFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	if (SphereMeshFinder.Succeeded())
 	{
 		MoonDiscComponent->SetStaticMesh(SphereMeshFinder.Object);
+		SkyBackdropComponent->SetStaticMesh(SphereMeshFinder.Object);
 	}
 
 	MoonDiscMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/JWeather/Materials/M_JWeather_MoonDisc.M_JWeather_MoonDisc")));
+	SkyBackdropMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/JWeather/Materials/M_JWeather_SkyBackdrop.M_JWeather_SkyBackdrop")));
 
 	SeasonalTemperatureOffsets.Add(EJWeatherSeason::Spring, 0.0f);
 	SeasonalTemperatureOffsets.Add(EJWeatherSeason::Summer, 8.0f);
@@ -271,6 +290,11 @@ void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
 		}
 	}
 
+	if (SkyBackdropComponent)
+	{
+		ApplySkyBackdropMaterialIfNeeded();
+	}
+
 	if (MoonDiscComponent)
 	{
 		ApplyMoonDiscMaterialIfNeeded();
@@ -420,6 +444,37 @@ void AJWeatherDefaultSkyRig::ApplyMoonDiscMaterialIfNeeded()
 	if (ResolvedMat)
 	{
 		MoonDiscComponent->SetMaterial(0, ResolvedMat);
+	}
+}
+
+void AJWeatherDefaultSkyRig::ApplySkyBackdropMaterialIfNeeded()
+{
+	if (!SkyBackdropComponent || HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+	{
+		return;
+	}
+
+	const FSoftObjectPath DesiredPath = SkyBackdropMaterial.ToSoftObjectPath();
+	if (DesiredPath == CachedSkyBackdropMaterialPath)
+	{
+		return;
+	}
+
+	CachedSkyBackdropMaterialPath = DesiredPath;
+	if (DesiredPath.IsNull())
+	{
+		return;
+	}
+
+	UMaterialInterface* ResolvedMat = SkyBackdropMaterial.Get();
+	if (!ResolvedMat && FPackageName::DoesPackageExist(DesiredPath.GetLongPackageName()))
+	{
+		ResolvedMat = SkyBackdropMaterial.LoadSynchronous();
+	}
+
+	if (ResolvedMat)
+	{
+		SkyBackdropComponent->SetMaterial(0, ResolvedMat);
 	}
 }
 

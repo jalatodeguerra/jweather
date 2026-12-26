@@ -53,6 +53,9 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "JWeather|SkyRig")
 	TObjectPtr<UStaticMeshComponent> MoonDiscComponent;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "JWeather|SkyRig")
+	TObjectPtr<UStaticMeshComponent> SkyBackdropComponent;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clock", meta = (ClampMin = "0.0", ClampMax = "24.0"))
 	float TimeOfDayHours = 10.0f;
 
@@ -93,10 +96,13 @@ public:
 	float MoonDiscScale = 140.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon")
-	bool bShowMoonDiscMesh = true;
+	bool bShowMoonDiscMesh = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon")
 	TSoftObjectPtr<UMaterialInterface> MoonDiscMaterial;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|SkyRig")
+	TSoftObjectPtr<UMaterialInterface> SkyBackdropMaterial;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Calendar")
 	bool bEnableSeasonalDeclination = true;
@@ -174,8 +180,10 @@ protected:
 
 private:
 	void ApplyMoonDiscMaterialIfNeeded();
+	void ApplySkyBackdropMaterialIfNeeded();
 	void RegisterWithWeatherSubsystem();
 	void UnregisterFromWeatherSubsystem();
 
 	FSoftObjectPath CachedMoonDiscMaterialPath;
+	FSoftObjectPath CachedSkyBackdropMaterialPath;
 };

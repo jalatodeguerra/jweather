@@ -16,6 +16,13 @@ void FJWeatherAtmosphereFragment::BlendWith(const FJWeatherFragment& Other, floa
 	MieScatteringMultiplier = FMath::Lerp(MieScatteringMultiplier, Target.MieScatteringMultiplier, ClampedAlpha);
 	AerialPerspectiveDistanceScale = FMath::Lerp(AerialPerspectiveDistanceScale, Target.AerialPerspectiveDistanceScale, ClampedAlpha);
 	AtmosphereTint = FMath::Lerp(AtmosphereTint, Target.AtmosphereTint, ClampedAlpha);
+	LightShaftBloomScale = FMath::Lerp(LightShaftBloomScale, Target.LightShaftBloomScale, ClampedAlpha);
+	RainbowIntensity = FMath::Lerp(RainbowIntensity, Target.RainbowIntensity, ClampedAlpha);
+
+	if (ClampedAlpha >= 0.5f)
+	{
+		bEnableLightShafts = Target.bEnableLightShafts;
+	}
 }
 
 void FJWeatherCloudFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
@@ -30,6 +37,14 @@ void FJWeatherCloudFragment::BlendWith(const FJWeatherFragment& Other, float Alp
 	WindDriftSpeed = FMath::Lerp(WindDriftSpeed, Target.WindDriftSpeed, ClampedAlpha);
 	LightAttenuation = FMath::Lerp(LightAttenuation, Target.LightAttenuation, ClampedAlpha);
 	CloudTint = FMath::Lerp(CloudTint, Target.CloudTint, ClampedAlpha);
+	CirrusCoverage = FMath::Lerp(CirrusCoverage, Target.CirrusCoverage, ClampedAlpha);
+	CloudScaleMultiplier = FMath::Lerp(CloudScaleMultiplier, Target.CloudScaleMultiplier, ClampedAlpha);
+	NightCloudVisibility = FMath::Lerp(NightCloudVisibility, Target.NightCloudVisibility, ClampedAlpha);
+
+	if (ClampedAlpha >= 0.5f)
+	{
+		CloudType = Target.CloudType;
+	}
 }
 
 void FJWeatherFogFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
@@ -177,4 +192,5 @@ void FJWeatherStylizedFragment::BlendWith(const FJWeatherFragment& Other, float 
 	CloudEdgeCrispness = FMath::Lerp(CloudEdgeCrispness, Target.CloudEdgeCrispness, ClampedAlpha);
 	RimLightStrength = FMath::Lerp(RimLightStrength, Target.RimLightStrength, ClampedAlpha);
 	StarfieldIntensity = FMath::Lerp(StarfieldIntensity, Target.StarfieldIntensity, ClampedAlpha);
+	MilkyWayIntensity = FMath::Lerp(MilkyWayIntensity, Target.MilkyWayIntensity, ClampedAlpha);
 }

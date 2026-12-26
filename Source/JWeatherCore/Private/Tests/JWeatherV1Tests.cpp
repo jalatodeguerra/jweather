@@ -701,4 +701,109 @@ bool FJWeatherStylizedFragmentBlendAndParamsTest::RunTest(const FString& Paramet
 	return true;
 }
 
+// -----------------------------------------------------------------------------
+// 5. Multi-cloud types, atmosphere god rays/rainbow & Milky Way blending
+// -----------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FJWeatherCloudsTypesAndAtmosphereBlendTest,
+	"JWeather.Clouds.TypesAndAtmosphereBlend",
+	JWeatherV1TestHelpers::TestFlags)
+
+bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Parameters)
+{
+	constexpr float Tol = 1e-3f;
+
+	// Verify new native preset gameplay tags are registered and valid
+	TestTrue(TEXT("Tag.StarryNight"), JWeatherGameplayTags::Preset_StarryNight.GetTag().IsValid());
+	TestTrue(TEXT("Tag.AfterRainRainbow"), JWeatherGameplayTags::Preset_AfterRainRainbow.GetTag().IsValid());
+
+	// Verify enum ordinal stability (pushed to JW_CloudType MPC scalar as 0..4)
+	TestEqual(TEXT("CloudType.Cumulus"), static_cast<uint8>(EJWeatherCloudType::Cumulus), static_cast<uint8>(0));
+	TestEqual(TEXT("CloudType.ToweringCumulonimbus"), static_cast<uint8>(EJWeatherCloudType::ToweringCumulonimbus), static_cast<uint8>(1));
+	TestEqual(TEXT("CloudType.AltocumulusMackerel"), static_cast<uint8>(EJWeatherCloudType::AltocumulusMackerel), static_cast<uint8>(2));
+	TestEqual(TEXT("CloudType.CirrusWisps"), static_cast<uint8>(EJWeatherCloudType::CirrusWisps), static_cast<uint8>(3));
+	TestEqual(TEXT("CloudType.StratusOvercast"), static_cast<uint8>(EJWeatherCloudType::StratusOvercast), static_cast<uint8>(4));
+
+	FJWeatherCloudFragment CloudFrom;
+	CloudFrom.CloudType = EJWeatherCloudType::Cumulus;
+	CloudFrom.CirrusCoverage = 0.1f;
+	CloudFrom.CloudScaleMultiplier = 1.0f;
+	CloudFrom.NightCloudVisibility = 0.4f;
+
+	FJWeatherCloudFragment CloudTo;
+	CloudTo.CloudType = EJWeatherCloudType::ToweringCumulonimbus;
+	CloudTo.CirrusCoverage = 0.9f;
+	CloudTo.CloudScaleMultiplier = 2.0f;
+	CloudTo.NightCloudVisibility = 1.6f;
+
+	// Below 0.5 alpha retains source CloudType while linearly blending floats
+	{
+		FJWeatherCloudFragment Blended = CloudFrom;
+		Blended.BlendWith(CloudTo, 0.25f);
+		TestEqual(TEXT("Cloud.Alpha025.CloudType"), static_cast<uint8>(Blended.CloudType), static_cast<uint8>(EJWeatherCloudType::Cumulus));
+		TestEqual(TEXT("Cloud.Alpha025.CirrusCoverage"), Blended.CirrusCoverage, 0.3f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.ScaleMult"), Blended.CloudScaleMultiplier, 1.25f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.NightVis"), Blended.NightCloudVisibility, 0.7f, Tol);
+	}
+
+	FJWeatherAtmosphereFragment AtmoFrom;
+	AtmoFrom.bEnableLightShafts = true;
+	AtmoFrom.LightShaftBloomScale = 0.2f;
+	AtmoFrom.RainbowIntensity = 0.0f;
+
+	FJWeatherAtmosphereFragment AtmoTo;
+	AtmoTo.bEnableLightShafts = false;
+	AtmoTo.LightShaftBloomScale = 1.0f;
+	AtmoTo.RainbowIntensity = 0.8f;
+
+	FJWeatherStylizedFragment StylizedFrom;
+	StylizedFrom.MilkyWayIntensity = 0.2f;
+
+	FJWeatherStylizedFragment StylizedTo;
+	StylizedTo.MilkyWayIntensity = 1.0f;
+
+	// Full FJWeatherState blend at Alpha = 0.5 switches discrete flags/enums and interpolates scalars
+	{
+		FJWeatherState StateFrom;
+		StateFrom.FindOrAddFragment<FJWeatherCloudFragment>() = CloudFrom;
+		StateFrom.FindOrAddFragment<FJWeatherAtmosphereFragment>() = AtmoFrom;
+		StateFrom.FindOrAddFragment<FJWeatherStylizedFragment>() = StylizedFrom;
+
+		FJWeatherState StateTo;
+		StateTo.FindOrAddFragment<FJWeatherCloudFragment>() = CloudTo;
+		StateTo.FindOrAddFragment<FJWeatherAtmosphereFragment>() = AtmoTo;
+		StateTo.FindOrAddFragment<FJWeatherStylizedFragment>() = StylizedTo;
+
+		const FJWeatherState BlendedState = UJWeatherBlueprintLibrary::BlendWeatherStates(StateFrom, StateTo, 0.5f);
+
+		const FJWeatherCloudFragment* OutCloud = BlendedState.FindFragment<FJWeatherCloudFragment>();
+		TestNotNull(TEXT("State.OutCloud"), OutCloud);
+		if (OutCloud)
+		{
+			TestEqual(TEXT("State.CloudType"), static_cast<uint8>(OutCloud->CloudType), static_cast<uint8>(EJWeatherCloudType::ToweringCumulonimbus));
+			TestEqual(TEXT("State.CirrusCoverage"), OutCloud->CirrusCoverage, 0.5f, Tol);
+			TestEqual(TEXT("State.CloudScaleMultiplier"), OutCloud->CloudScaleMultiplier, 1.5f, Tol);
+			TestEqual(TEXT("State.NightCloudVisibility"), OutCloud->NightCloudVisibility, 1.0f, Tol);
+		}
+
+		const FJWeatherAtmosphereFragment* OutAtmo = BlendedState.FindFragment<FJWeatherAtmosphereFragment>();
+		TestNotNull(TEXT("State.OutAtmo"), OutAtmo);
+		if (OutAtmo)
+		{
+			TestFalse(TEXT("State.bEnableLightShafts"), OutAtmo->bEnableLightShafts);
+			TestEqual(TEXT("State.LightShaftBloomScale"), OutAtmo->LightShaftBloomScale, 0.6f, Tol);
+			TestEqual(TEXT("State.RainbowIntensity"), OutAtmo->RainbowIntensity, 0.4f, Tol);
+		}
+
+		const FJWeatherStylizedFragment* OutStylized = BlendedState.FindFragment<FJWeatherStylizedFragment>();
+		TestNotNull(TEXT("State.OutStylized"), OutStylized);
+		if (OutStylized)
+		{
+			TestEqual(TEXT("State.MilkyWayIntensity"), OutStylized->MilkyWayIntensity, 0.6f, Tol);
+		}
+	}
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

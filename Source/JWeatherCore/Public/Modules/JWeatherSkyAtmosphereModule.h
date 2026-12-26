@@ -83,6 +83,21 @@ public:
 	FName LightningAnimParamName = TEXT("Storm_LightningAnim");
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName CloudTypeParamName = TEXT("Layout_CloudType");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName CloudTypeMaskParamName = TEXT("Layout_CloudTypeMask");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName CloudGlobalScaleParamName = TEXT("Layout_CloudGlobalScale");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName MultiscatterParamName = TEXT("Multiscatter_Controls");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName StormAlbedoParamName = TEXT("Storm_AlbedoColor");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
 	float CoverageOutputMin = -0.42f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")

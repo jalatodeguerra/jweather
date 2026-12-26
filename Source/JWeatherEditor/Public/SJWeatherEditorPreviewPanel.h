@@ -36,7 +36,7 @@ private:
 	FVector GetCameraOrOriginLocation(UWorld* World, bool bIsPIE) const;
 	void RequestViewportRedraw() const;
 
-	void ApplyPresetByPath(const FString& AssetObjectPath, const FString& DisplayLabel);
+	void ApplyPresetByPath(const FString& AssetObjectPath, const FString& DisplayLabel, float SuggestedTimeOfDayHours = -1.0f);
 	void ApplyModifiedState(const TFunctionRef<void(FJWeatherState&)>& Mutator);
 	void ApplySurfaceSlider(bool bIsWetness, float NewValue);
 

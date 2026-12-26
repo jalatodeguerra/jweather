@@ -13,6 +13,8 @@ namespace JWeatherGameplayTags
 	UE_DEFINE_GAMEPLAY_TAG(Preset_AnimeClear, "JWeather.Preset.AnimeClear");
 	UE_DEFINE_GAMEPLAY_TAG(Preset_AnimeSunset, "JWeather.Preset.AnimeSunset");
 	UE_DEFINE_GAMEPLAY_TAG(Preset_ToonStorm, "JWeather.Preset.ToonStorm");
+	UE_DEFINE_GAMEPLAY_TAG(Preset_StarryNight, "JWeather.Preset.StarryNight");
+	UE_DEFINE_GAMEPLAY_TAG(Preset_AfterRainRainbow, "JWeather.Preset.AfterRainRainbow");
 
 	UE_DEFINE_GAMEPLAY_TAG(Precipitation_Rain, "JWeather.Precipitation.Rain");
 	UE_DEFINE_GAMEPLAY_TAG(Precipitation_Snow, "JWeather.Precipitation.Snow");

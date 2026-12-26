@@ -13,16 +13,20 @@ class UMaterial;
 class UMaterialFunction;
 class UMaterialParameterCollection;
 class UNiagaraParameterCollection;
+class UTexture2D;
+enum TextureAddress : int;
 
 /**
  * Generates starter vertical slice assets for JWeather:
- * - MPC_JWeather (global Material Parameter Collection with all 28 JW_* scalars and 11 vectors)
+ * - MPC_JWeather (global Material Parameter Collection with all JW_* scalars and vectors)
  * - NPC_JWeather (Niagara Parameter Collection sourced from MPC_JWeather)
+ * - 4 imported sky/cloud/moon textures under /JWeather/Textures/
  * - MF_JWeatherSurface (wetness, puddles with animated ripples, snow top-projection, frost sheen)
  * - MF_JWeatherFoliageWind (WorldPositionOffset sway + leaf flutter driven by wind MPC parameters)
- * - M_JWeather_AnimeSky (stylized sky dome with gradient, crisp sun disc/halo, painterly clouds, starfield)
+ * - M_JWeather_SkyBackdrop (bIsSky physical sky backdrop behind volumetric clouds: SkyAtmosphereViewLuminance, Milky Way, Moon, Cirrus, Double Rainbow)
+ * - M_JWeather_AnimeSky (stylized sky dome with gradient, crisp sun disc/halo, Milky Way, textured Moon, double rainbow, multi-layer painterly clouds)
  * - MF_JWeatherStylizedSurface (cel-banded wetness darkening and crisp step-edge snow accumulation)
- * - 9 starter UJWeatherPreset assets (Clear, Overcast, Rain, Thunderstorm, HeavySnow, Foggy, AnimeClear, AnimeSunset, ToonStorm)
+ * - 11 starter UJWeatherPreset assets (Clear, Overcast, Rain, Thunderstorm, HeavySnow, Foggy, AnimeClear, AnimeSunset, ToonStorm, StarryNight, AfterRainRainbow)
  * - DA_JWeather_DefaultTransitionGraph (weighted bidirectional transition graph)
  * - GPU Niagara FX assets (NS_JWeather_Rain, NS_JWeather_Snow, NS_JWeather_Dust, NS_JWeather_Lightning)
  * - Procedural MetaSound ambience source (MS_JWeather_Ambience)
@@ -43,11 +47,30 @@ public:
 private:
 	static bool SaveAssetPackage(UPackage* Package, UObject* Asset, const FString& PackageName);
 
+	UTexture2D* ImportTextureFromPNG(
+		const FString& MountPath,
+		const FString& AssetName,
+		const FString& FileName,
+		TextureAddress AddressX,
+		TextureAddress AddressY,
+		bool bSRGB);
 	UMaterialParameterCollection* CreateMaterialParameterCollection(const FString& MountPath);
 	UNiagaraParameterCollection* CreateNiagaraParameterCollection(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UMaterialFunction* CreateSurfaceMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UMaterialFunction* CreateFoliageWindMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
-	UMaterial* CreateAnimeSkyMaterial(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
+	UMaterial* CreateSkyBackdropMaterial(
+		const FString& MountPath,
+		UMaterialParameterCollection* SourceMPC,
+		UTexture2D* MilkyWayTex,
+		UTexture2D* CirrusTex,
+		UTexture2D* MoonTex);
+	UMaterial* CreateAnimeSkyMaterial(
+		const FString& MountPath,
+		UMaterialParameterCollection* SourceMPC,
+		UTexture2D* MilkyWayTex,
+		UTexture2D* CumulusTex,
+		UTexture2D* CirrusTex,
+		UTexture2D* MoonTex);
 	UMaterial* CreateMoonDiscMaterial(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UMaterialFunction* CreateStylizedSurfaceMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UJWeatherPreset* CreatePresetAsset(const FString& PackagePath, const FString& AssetName, TFunctionRef<void(UJWeatherPreset*)> ConfigureFn);
