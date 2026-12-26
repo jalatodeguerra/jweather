@@ -6,12 +6,15 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/VolumetricCloudComponent.h"
 #include "Data/JWeatherFragment.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/SkyLight.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Subsystem/JWeatherSettings.h"
@@ -51,6 +54,7 @@ void UJWeatherSkyAtmosphereModule::InitializeModule_Implementation(UJWeatherWorl
 
 void UJWeatherSkyAtmosphereModule::DeinitializeModule_Implementation()
 {
+	RestoreCloudMaterial();
 	ResetBindings();
 	CachedMPCAsset.Reset();
 	CachedMPCInstance.Reset();
@@ -59,6 +63,21 @@ void UJWeatherSkyAtmosphereModule::DeinitializeModule_Implementation()
 	bPendingRetryDiscovery = false;
 
 	Super::DeinitializeModule_Implementation();
+}
+
+void UJWeatherSkyAtmosphereModule::RestoreCloudMaterial()
+{
+	if (UVolumetricCloudComponent* CloudComp = CachedCloudComponent.Get())
+	{
+		if (CloudMID && CloudComp->GetMaterial() == CloudMID && OriginalCloudMaterial.IsValid())
+		{
+			CloudComp->SetMaterial(OriginalCloudMaterial.Get());
+		}
+	}
+
+	CloudMID = nullptr;
+	OriginalCloudMaterial.Reset();
+	CachedCloudComponent.Reset();
 }
 
 void UJWeatherSkyAtmosphereModule::ResetBindings()
@@ -79,14 +98,26 @@ void UJWeatherSkyAtmosphereModule::ResetBindings()
 
 void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 {
+	// Preserve existing cloud MID state across rediscovery to avoid redundant SetMaterial() calls
+	// or mistaking our own transient MID for the original material.
+	TWeakObjectPtr<UVolumetricCloudComponent> PrevCloudComponent = CachedCloudComponent;
+	UMaterialInstanceDynamic* PrevCloudMID = CloudMID;
+	TWeakObjectPtr<UMaterialInterface> PrevOriginalCloudMaterial = OriginalCloudMaterial;
+
 	ResetBindings();
 	bPendingRetryDiscovery = false;
 
 	UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem();
 	if (!Subsystem)
 	{
+		CachedCloudComponent = PrevCloudComponent;
+		CloudMID = PrevCloudMID;
+		OriginalCloudMaterial = PrevOriginalCloudMaterial;
+		RestoreCloudMaterial();
 		return;
 	}
+
+	UVolumetricCloudComponent* DiscoveredCloudComponent = nullptr;
 
 	if (AJWeatherDefaultSkyRig* SkyRig = Cast<AJWeatherDefaultSkyRig>(Subsystem->GetTimeProvider()))
 	{
@@ -96,6 +127,7 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 		BoundSkyLight = SkyRig->SkyLightComponent;
 		BoundSunLight = SkyRig->SunLightComponent;
 		BoundMoonLight = SkyRig->MoonLightComponent;
+		DiscoveredCloudComponent = SkyRig->VolumetricCloudComponent;
 
 		CachedBaseSunIntensity = SkyRig->BaseSunIntensity;
 		CachedBaseMoonIntensity = SkyRig->BaseMoonIntensity;
@@ -109,76 +141,127 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 			CachedBaseRayleighScattering = SkyAtmo->RayleighScattering;
 			CachedBaseMieScatteringScale = SkyAtmo->MieScatteringScale;
 		}
-		return;
 	}
-
-	UWorld* World = Subsystem->GetWorld();
-	if (!bAutoDiscoverSceneComponents || !World)
+	else
 	{
-		return;
-	}
-
-	for (TActorIterator<ASkyAtmosphere> It(World); It; ++It)
-	{
-		if (USkyAtmosphereComponent* Comp = It->GetComponent())
+		UWorld* World = Subsystem->GetWorld();
+		if (!bAutoDiscoverSceneComponents || !World)
 		{
-			BoundSkyAtmosphere = Comp;
-			CachedBaseRayleighScattering = Comp->RayleighScattering;
-			CachedBaseMieScatteringScale = Comp->MieScatteringScale;
-			break;
+			CachedCloudComponent = PrevCloudComponent;
+			CloudMID = PrevCloudMID;
+			OriginalCloudMaterial = PrevOriginalCloudMaterial;
+			RestoreCloudMaterial();
+			return;
 		}
-	}
 
-	for (TActorIterator<AExponentialHeightFog> It(World); It; ++It)
-	{
-		if (UExponentialHeightFogComponent* Comp = It->GetComponent())
+		for (TActorIterator<ASkyAtmosphere> It(World); It; ++It)
 		{
-			BoundHeightFog = Comp;
-			break;
-		}
-	}
-
-	for (TActorIterator<ASkyLight> It(World); It; ++It)
-	{
-		if (USkyLightComponent* Comp = It->GetLightComponent())
-		{
-			BoundSkyLight = Comp;
-			CachedBaseSkyLightIntensity = Comp->Intensity;
-			break;
-		}
-	}
-
-	for (TActorIterator<ADirectionalLight> It(World); It; ++It)
-	{
-		if (UDirectionalLightComponent* Comp = Cast<UDirectionalLightComponent>(It->GetLightComponent()))
-		{
-			if (!Comp->IsUsedAsAtmosphereSunLight())
+			if (USkyAtmosphereComponent* Comp = It->GetComponent())
 			{
-				continue;
-			}
-
-			if (Comp->GetAtmosphereSunLightIndex() == 0 && !BoundSunLight.IsValid())
-			{
-				BoundSunLight = Comp;
-				CachedBaseSunIntensity = Comp->Intensity;
-			}
-			else if (Comp->GetAtmosphereSunLightIndex() == 1 && !BoundMoonLight.IsValid())
-			{
-				BoundMoonLight = Comp;
-				CachedBaseMoonIntensity = Comp->Intensity;
+				BoundSkyAtmosphere = Comp;
+				CachedBaseRayleighScattering = Comp->RayleighScattering;
+				CachedBaseMieScatteringScale = Comp->MieScatteringScale;
+				break;
 			}
 		}
+
+		for (TActorIterator<AExponentialHeightFog> It(World); It; ++It)
+		{
+			if (UExponentialHeightFogComponent* Comp = It->GetComponent())
+			{
+				BoundHeightFog = Comp;
+				break;
+			}
+		}
+
+		for (TActorIterator<ASkyLight> It(World); It; ++It)
+		{
+			if (USkyLightComponent* Comp = It->GetLightComponent())
+			{
+				BoundSkyLight = Comp;
+				CachedBaseSkyLightIntensity = Comp->Intensity;
+				break;
+			}
+		}
+
+		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+		{
+			if (UDirectionalLightComponent* Comp = Cast<UDirectionalLightComponent>(It->GetLightComponent()))
+			{
+				if (!Comp->IsUsedAsAtmosphereSunLight())
+				{
+					continue;
+				}
+
+				if (Comp->GetAtmosphereSunLightIndex() == 0 && !BoundSunLight.IsValid())
+				{
+					BoundSunLight = Comp;
+					CachedBaseSunIntensity = Comp->Intensity;
+				}
+				else if (Comp->GetAtmosphereSunLightIndex() == 1 && !BoundMoonLight.IsValid())
+				{
+					BoundMoonLight = Comp;
+					CachedBaseMoonIntensity = Comp->Intensity;
+				}
+			}
+		}
+
+		for (TActorIterator<AVolumetricCloud> It(World); It; ++It)
+		{
+			if (UVolumetricCloudComponent* Comp = It->FindComponentByClass<UVolumetricCloudComponent>())
+			{
+				DiscoveredCloudComponent = Comp;
+				break;
+			}
+		}
+
+		const bool bFoundAnyComponent = BoundSkyAtmosphere.IsValid()
+			|| BoundHeightFog.IsValid()
+			|| BoundSkyLight.IsValid()
+			|| BoundSunLight.IsValid()
+			|| BoundMoonLight.IsValid()
+			|| IsValid(DiscoveredCloudComponent);
+
+		if (!bFoundAnyComponent && World->IsGameWorld() && !World->HasBegunPlay())
+		{
+			bPendingRetryDiscovery = true;
+		}
 	}
 
-	const bool bFoundAnyComponent = BoundSkyAtmosphere.IsValid()
-		|| BoundHeightFog.IsValid()
-		|| BoundSkyLight.IsValid()
-		|| BoundSunLight.IsValid()
-		|| BoundMoonLight.IsValid();
-
-	if (!bFoundAnyComponent && World->IsGameWorld() && !World->HasBegunPlay())
+	if (PrevCloudComponent.Get() != DiscoveredCloudComponent || !bDriveVolumetricCloudMID)
 	{
-		bPendingRetryDiscovery = true;
+		if (UVolumetricCloudComponent* PrevComp = PrevCloudComponent.Get())
+		{
+			if (PrevCloudMID && PrevComp->GetMaterial() == PrevCloudMID && PrevOriginalCloudMaterial.IsValid())
+			{
+				PrevComp->SetMaterial(PrevOriginalCloudMaterial.Get());
+			}
+		}
+		PrevCloudMID = nullptr;
+		PrevOriginalCloudMaterial.Reset();
+	}
+
+	CachedCloudComponent = DiscoveredCloudComponent;
+	CloudMID = PrevCloudMID;
+	OriginalCloudMaterial = PrevOriginalCloudMaterial;
+
+	if (bDriveVolumetricCloudMID && DiscoveredCloudComponent)
+	{
+		UMaterialInterface* CurrentMat = DiscoveredCloudComponent->GetMaterial();
+		if (!CurrentMat)
+		{
+			CloudMID = nullptr;
+			OriginalCloudMaterial.Reset();
+		}
+		else if (CurrentMat != CloudMID)
+		{
+			OriginalCloudMaterial = CurrentMat;
+			CloudMID = UMaterialInstanceDynamic::Create(CurrentMat, this);
+			if (CloudMID)
+			{
+				DiscoveredCloudComponent->SetMaterial(CloudMID);
+			}
+		}
 	}
 }
 
@@ -250,6 +333,8 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	const FJWeatherAtmosphereFragment* AtmoFrag = ResolvedState.FindFragment<FJWeatherAtmosphereFragment>();
 	const FJWeatherFogFragment* FogFrag = ResolvedState.FindFragment<FJWeatherFogFragment>();
 	const FJWeatherCloudFragment* CloudFrag = ResolvedState.FindFragment<FJWeatherCloudFragment>();
+	const FJWeatherWindFragment* WindFrag = ResolvedState.FindFragment<FJWeatherWindFragment>();
+	const FJWeatherLightningFragment* LightningFrag = ResolvedState.FindFragment<FJWeatherLightningFragment>();
 
 	const FLinearColor AtmosphereTint = AtmoFrag ? AtmoFrag->AtmosphereTint : FLinearColor::White;
 
@@ -340,6 +425,57 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::CloudWindDrift, AccumulatedCloudWindDrift);
 			MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::CloudLightAttenuation, FMath::Clamp(CloudFrag->LightAttenuation, 0.0f, 1.0f));
 			MPCInstance->SetVectorParameterValue(JWeatherSkyMPCParams::CloudTint, CloudFrag->CloudTint);
+		}
+	}
+
+	// Volumetric clouds — cached MID parameter fast path (no SetMaterial() or component setters per tick).
+	if (bDriveVolumetricCloudMID && IsValid(CloudMID))
+	{
+		if (CloudFrag)
+		{
+			if (!CloudCoverageParamName.IsNone())
+			{
+				const float MappedCoverage = FMath::Lerp(CoverageOutputMin, CoverageOutputMax, FMath::Clamp(CloudFrag->Coverage, 0.0f, 1.0f));
+				CloudMID->SetScalarParameterValue(CloudCoverageParamName, MappedCoverage);
+			}
+			if (!CloudDensityParamName.IsNone())
+			{
+				const float MappedDensity = FMath::Lerp(DensityOutputMin, DensityOutputMax, FMath::Clamp(CloudFrag->Density, 0.0f, 1.0f));
+				CloudMID->SetScalarParameterValue(CloudDensityParamName, MappedDensity);
+			}
+			if (!StormCloudsParamName.IsNone())
+			{
+				const float StormFactor = FMath::Clamp(CloudFrag->LightAttenuation, 0.0f, 1.0f);
+				CloudMID->SetScalarParameterValue(StormCloudsParamName, StormFactor);
+			}
+			if (!CloudAlbedoParamName.IsNone())
+			{
+				FLinearColor CloudAlbedo = CloudFrag->CloudTint;
+				CloudAlbedo.A = 0.5f;
+				CloudMID->SetVectorParameterValue(CloudAlbedoParamName, CloudAlbedo);
+			}
+
+			if (WindFrag && !WindControlsParamName.IsNone())
+			{
+				const FVector WindDir = WindFrag->GetWindDirectionVector();
+				const float Drift = FMath::Max(0.0f, CloudFrag->WindDriftSpeed);
+				CloudMID->SetVectorParameterValue(
+					WindControlsParamName,
+					FLinearColor(static_cast<float>(WindDir.X) * Drift, static_cast<float>(WindDir.Y) * Drift, 0.5f, 0.333f));
+			}
+		}
+
+		if (!LightningColorParamName.IsNone())
+		{
+			const FLinearColor BaseLightningColor = LightningFrag
+				? LightningFrag->FlashColor
+				: FLinearColor(2.0f, 1.8f, 2.0f, 10.0f);
+			const float LightningScale = 1.0f + FlashBoost * 2.0f;
+			CloudMID->SetVectorParameterValue(LightningColorParamName, BaseLightningColor * LightningScale);
+		}
+		if (!LightningAnimParamName.IsNone())
+		{
+			CloudMID->SetVectorParameterValue(LightningAnimParamName, FLinearColor(0.0f, 0.1f, FMath::Clamp(FlashBoost, 0.0f, 1.0f), 1.0f));
 		}
 	}
 }

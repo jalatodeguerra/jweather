@@ -1,0 +1,43 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "JWeather CelestialVault Bridge",
+	"Description": "Optional CelestialVault integration bridge for JWeather providing ephemeris sun/moon time queries and post-update light attenuation.",
+	"Category": "Environment",
+	"CreatedBy": "Santiago",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": false,
+	"EnabledByDefault": false,
+	"IsBetaVersion": true,
+	"IsExperimentalVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "JWeatherCelestialVault",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "JWeather",
+			"Enabled": true
+		},
+		{
+			"Name": "JWeatherDaySequence",
+			"Enabled": true
+		},
+		{
+			"Name": "DaySequence",
+			"Enabled": true
+		},
+		{
+			"Name": "CelestialVault",
+			"Enabled": true
+		}
+	]
+}

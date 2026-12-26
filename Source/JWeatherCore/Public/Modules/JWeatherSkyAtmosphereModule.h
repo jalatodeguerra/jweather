@@ -10,15 +10,19 @@
 class AJWeatherDefaultSkyRig;
 class UDirectionalLightComponent;
 class UExponentialHeightFogComponent;
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
 class UMaterialParameterCollection;
 class UMaterialParameterCollectionInstance;
 class USkyAtmosphereComponent;
 class USkyLightComponent;
+class UVolumetricCloudComponent;
 class UJWeatherWorldSubsystem;
 
 /**
  * Weather module driving SkyAtmosphere, ExponentialHeightFog, SkyLight, directional sun/moon lights,
- * and volumetric cloud MPC parameters using UE 5.9 fast paths only (no RecaptureSky or per-tick cloud setters).
+ * volumetric cloud MPC parameters, and a cached UMaterialInstanceDynamic on UVolumetricCloudComponent
+ * using UE 5.9 fast paths only (no RecaptureSky or per-tick cloud component setters).
  */
 UCLASS(BlueprintType, Blueprintable, EditInlineNew, DefaultToInstanced)
 class JWEATHERCORE_API UJWeatherSkyAtmosphereModule : public UJWeatherModule
@@ -50,6 +54,43 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky", meta = (ClampMin = "0.0"))
 	float BaseMieScatteringScale = 0.003996f;
 
+	/** Drives UVolumetricCloudComponent via a single cached UMaterialInstanceDynamic created once on binding. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	bool bDriveVolumetricCloudMID = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName CloudCoverageParamName = TEXT("Cloud_GlobalCoverage");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName CloudDensityParamName = TEXT("Cloud_GlobalDensity");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName StormCloudsParamName = TEXT("StormClouds");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName CloudAlbedoParamName = TEXT("Cloud_AlbedoColor");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName WindControlsParamName = TEXT("Layout_WindControls");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName LightningColorParamName = TEXT("Storm_LightningColor");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName LightningAnimParamName = TEXT("Storm_LightningAnim");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	float CoverageOutputMin = -0.85f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	float CoverageOutputMax = 0.75f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	float DensityOutputMin = 0.002f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	float DensityOutputMax = 0.022f;
+
 	/** Binds to the registered AJWeatherDefaultSkyRig or discovers scene sky/fog/light components via actor iteration. */
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Sky")
 	void RefreshSceneBindings();
@@ -66,6 +107,7 @@ public:
 private:
 	UMaterialParameterCollectionInstance* ResolveMPCInstance(UWorld* World);
 	void ResetBindings();
+	void RestoreCloudMaterial();
 
 	TWeakObjectPtr<AJWeatherDefaultSkyRig> BoundSkyRig;
 	TWeakObjectPtr<USkyAtmosphereComponent> BoundSkyAtmosphere;
@@ -73,6 +115,13 @@ private:
 	TWeakObjectPtr<USkyLightComponent> BoundSkyLight;
 	TWeakObjectPtr<UDirectionalLightComponent> BoundSunLight;
 	TWeakObjectPtr<UDirectionalLightComponent> BoundMoonLight;
+
+	TWeakObjectPtr<UVolumetricCloudComponent> CachedCloudComponent;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> CloudMID;
+
+	TWeakObjectPtr<UMaterialInterface> OriginalCloudMaterial;
 
 	TWeakObjectPtr<UMaterialParameterCollection> CachedMPCAsset;
 	TWeakObjectPtr<UMaterialParameterCollectionInstance> CachedMPCInstance;
