@@ -1,0 +1,184 @@
+// Copyright JWeather. All Rights Reserved.
+
+#include "Modules/JWeatherSurfaceModule.h"
+
+#include "Data/JWeatherFragment.h"
+#include "Engine/World.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Modules/JWeatherPrecipitationFXModule.h"
+#include "Subsystem/JWeatherSettings.h"
+#include "Subsystem/JWeatherWorldSubsystem.h"
+
+UJWeatherSurfaceModule::UJWeatherSurfaceModule()
+{
+	ExecutionPriority = 20;
+}
+
+UMaterialParameterCollection* UJWeatherSurfaceModule::ResolveTargetMPC() const
+{
+	if (!OverrideMPC.IsNull())
+	{
+		if (UMaterialParameterCollection* LoadedOverride = OverrideMPC.LoadSynchronous())
+		{
+			return LoadedOverride;
+		}
+	}
+
+	const UJWeatherSettings* Settings = GetDefault<UJWeatherSettings>();
+	if (Settings && !Settings->WeatherMPC.IsNull())
+	{
+		return Settings->WeatherMPC.LoadSynchronous();
+	}
+
+	return nullptr;
+}
+
+void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherState& ResolvedState, float DeltaTime)
+{
+	Super::ApplyWeatherState_Implementation(ResolvedState, DeltaTime);
+
+	const UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get();
+	const UWorld* World = Subsystem ? Subsystem->GetWorld() : nullptr;
+	if (!World)
+	{
+		return;
+	}
+
+	UMaterialParameterCollection* MPC = ResolveTargetMPC();
+	if (!MPC)
+	{
+		return;
+	}
+
+	UMaterialParameterCollectionInstance* MPCInstance = World->GetParameterCollectionInstance(MPC);
+	if (!MPCInstance)
+	{
+		return;
+	}
+
+	// Surface simulation state
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_Wetness, ResolvedState.SurfaceSimState.Wetness);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_PuddleLevel, ResolvedState.SurfaceSimState.PuddleLevel);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SnowAccumulation, ResolvedState.SurfaceSimState.SnowAccumulation);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_FrostLevel, ResolvedState.SurfaceSimState.FrostLevel);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_ShelterFactor, ResolvedState.ShelterFactor);
+
+	// Surface fragment
+	if (const FJWeatherSurfaceFragment* Surface = ResolvedState.FindFragment<FJWeatherSurfaceFragment>())
+	{
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_TemperatureCelsius, Surface->TemperatureCelsius);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_PuddleRippleMultiplier, Surface->PuddleRippleMultiplier);
+	}
+	else
+	{
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_TemperatureCelsius, 20.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_PuddleRippleMultiplier, 1.0f);
+	}
+
+	// Precipitation fragment
+	if (const FJWeatherPrecipitationFragment* Precip = ResolvedState.FindFragment<FJWeatherPrecipitationFragment>())
+	{
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_RainIntensity, Precip->RainIntensity);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SnowIntensity, Precip->SnowIntensity);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_DustIntensity, Precip->DustIntensity);
+	}
+	else
+	{
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_RainIntensity, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SnowIntensity, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_DustIntensity, 0.0f);
+	}
+
+	// Wind fragment
+	if (const FJWeatherWindFragment* Wind = ResolvedState.FindFragment<FJWeatherWindFragment>())
+	{
+		const FVector WindDir = Wind->GetWindDirectionVector();
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_WindSpeed, Wind->WindSpeed);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_WindGust, Wind->GustStrength);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_WindTurbulence, Wind->Turbulence);
+		MPCInstance->SetVectorParameterValue(
+			FJWeatherMPCParams::JW_WindDirection,
+			FLinearColor(static_cast<float>(WindDir.X), static_cast<float>(WindDir.Y), static_cast<float>(WindDir.Z), 0.0f));
+	}
+	else
+	{
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_WindSpeed, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_WindGust, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_WindTurbulence, 0.0f);
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_WindDirection, FLinearColor(1.0f, 0.0f, 0.0f, 0.0f));
+	}
+
+	// Clouds fragment
+	if (const FJWeatherCloudFragment* Clouds = ResolvedState.FindFragment<FJWeatherCloudFragment>())
+	{
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudCoverage, Clouds->Coverage);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudDensity, Clouds->Density);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudAltitudeKm, Clouds->AltitudeKm);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLayerHeightKm, Clouds->LayerHeightKm);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, Clouds->WindDriftSpeed);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLightAttenuation, Clouds->LightAttenuation);
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudTint, Clouds->CloudTint);
+	}
+	else
+	{
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudCoverage, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudDensity, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudAltitudeKm, 2.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLayerHeightKm, 4.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLightAttenuation, 0.0f);
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudTint, FLinearColor::White);
+	}
+
+	// Atmosphere fragment
+	if (const FJWeatherAtmosphereFragment* Atmosphere = ResolvedState.FindFragment<FJWeatherAtmosphereFragment>())
+	{
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_AtmosphereTint, Atmosphere->AtmosphereTint);
+	}
+	else
+	{
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_AtmosphereTint, FLinearColor::White);
+	}
+
+	// Lightning flash (query registered precipitation FX module if present to avoid zero-flicker)
+	float CurrentFlash = 0.0f;
+	for (const TObjectPtr<UJWeatherModule>& Module : Subsystem->GetModules())
+	{
+		if (const UJWeatherPrecipitationFXModule* FXModule = Cast<UJWeatherPrecipitationFXModule>(Module.Get()))
+		{
+			CurrentFlash = FXModule->GetCurrentLightningFlash();
+			break;
+		}
+	}
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_LightningFlash, CurrentFlash);
+
+	if (const FJWeatherLightningFragment* Lightning = ResolvedState.FindFragment<FJWeatherLightningFragment>())
+	{
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_LightningColor, Lightning->FlashColor);
+	}
+	else
+	{
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_LightningColor, FLinearColor(0.85f, 0.92f, 1.0f, 1.0f));
+	}
+
+	// Custom gameplay tag channels
+	if (bPushCustomTagChannelsToMPC)
+	{
+		for (const TPair<FGameplayTag, float>& Pair : ResolvedState.CustomScalars)
+		{
+			if (Pair.Key.IsValid())
+			{
+				MPCInstance->SetScalarParameterValue(Pair.Key.GetTagName(), Pair.Value);
+			}
+		}
+
+		for (const TPair<FGameplayTag, FLinearColor>& Pair : ResolvedState.CustomColors)
+		{
+			if (Pair.Key.IsValid())
+			{
+				MPCInstance->SetVectorParameterValue(Pair.Key.GetTagName(), Pair.Value);
+			}
+		}
+	}
+}

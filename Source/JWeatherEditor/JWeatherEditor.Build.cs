@@ -24,7 +24,9 @@ public class JWeatherEditor : ModuleRules
 				"UnrealEd",
 				"Slate",
 				"SlateCore",
-				"GameplayTags"
+				"GameplayTags",
+				"Niagara",
+				"AssetRegistry"
 			}
 		);
 	}

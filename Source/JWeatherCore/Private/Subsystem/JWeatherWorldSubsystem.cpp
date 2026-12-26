@@ -16,6 +16,7 @@
 #include "Spatial/JWeatherVolume.h"
 #include "Subsystem/JWeatherSettings.h"
 #include "Time/JWeatherTimeProvider.h"
+#include "UObject/Script.h"
 
 void UJWeatherWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -212,6 +213,9 @@ void UJWeatherWorldSubsystem::Tick(float DeltaTime)
 	float SunElevation = 45.0f;
 	if (UObject* Provider = TimeProvider.Get())
 	{
+#if WITH_EDITOR
+		FEditorScriptExecutionGuard ScriptGuard;
+#endif
 		SunElevation = IJWeatherTimeProvider::Execute_GetSunElevationDegrees(Provider);
 	}
 
