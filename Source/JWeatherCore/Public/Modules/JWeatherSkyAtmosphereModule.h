@@ -43,10 +43,13 @@ public:
 	float BaseSunIntensityFallback = 10.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky", meta = (ClampMin = "0.0"))
-	float BaseMoonIntensityFallback = 1.2f;
+	float BaseMoonIntensityFallback = 0.45f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky", meta = (ClampMin = "0.0"))
 	float BaseSkyLightIntensityFallback = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky", meta = (ClampMin = "0.0"))
+	float NightSkyLightMinimumFallback = 0.06f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky")
 	FLinearColor BaseRayleighScattering = FLinearColor(0.175287f, 0.409607f, 1.0f, 1.0f);
@@ -80,16 +83,16 @@ public:
 	FName LightningAnimParamName = TEXT("Storm_LightningAnim");
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float CoverageOutputMin = -0.75f;
+	float CoverageOutputMin = -0.42f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float CoverageOutputMax = 0.95f;
+	float CoverageOutputMax = 0.68f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float DensityOutputMin = 0.004f;
+	float DensityOutputMin = 0.006f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float DensityOutputMax = 0.032f;
+	float DensityOutputMax = 0.025f;
 
 	/** Binds to the registered AJWeatherDefaultSkyRig or discovers scene sky/fog/light components via actor iteration. */
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Sky")
@@ -129,7 +132,7 @@ private:
 	FLinearColor CachedBaseRayleighScattering = FLinearColor(0.175287f, 0.409607f, 1.0f, 1.0f);
 	float CachedBaseMieScatteringScale = 0.003996f;
 	float CachedBaseSunIntensity = 10.0f;
-	float CachedBaseMoonIntensity = 1.2f;
+	float CachedBaseMoonIntensity = 0.45f;
 	float CachedBaseSkyLightIntensity = 1.0f;
 
 	float PendingLightningFlashBoost = 0.0f;

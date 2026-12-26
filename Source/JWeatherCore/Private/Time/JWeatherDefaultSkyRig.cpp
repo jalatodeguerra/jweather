@@ -23,13 +23,14 @@ namespace JWeatherSkyRigConstants
 	static constexpr float SecondsPerMinute = 60.0f;
 	static constexpr float DegreesPerHour = 15.0f;
 	static constexpr float SolarNoonHours = 12.0f;
-	static constexpr float TwilightStartDegrees = -5.0f;
-	static constexpr float TwilightEndDegrees = 5.0f;
+	static constexpr float TwilightStartDegrees = -3.0f;
+	static constexpr float TwilightEndDegrees = 4.0f;
+	static constexpr float SunVisibleMinElevationDegrees = -4.0f;
 	static constexpr float NightStartElevationDegrees = 5.0f;
 	static constexpr float NightFullElevationDegrees = -8.0f;
 	static constexpr float SynodicMonthDays = 29.53f;
-	static constexpr float MoonDiscMinElevationDegrees = -4.0f;
-	static constexpr float MoonDiscMinPhase = 0.03f;
+	static constexpr float MoonDiscMinElevationDegrees = -2.0f;
+	static constexpr float MoonDiscMinPhase = 0.02f;
 }
 
 AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
@@ -51,7 +52,7 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 	MoonLightComponent = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("MoonLightComponent"));
 	MoonLightComponent->SetupAttachment(SceneRoot);
 	MoonLightComponent->SetMobility(EComponentMobility::Movable);
-	MoonLightComponent->bAtmosphereSunLight = true;
+	MoonLightComponent->bAtmosphereSunLight = false;
 	MoonLightComponent->AtmosphereSunLightIndex = 1;
 	MoonLightComponent->ForwardShadingPriority = 0;
 	MoonLightComponent->bCastShadowsOnClouds = false;
@@ -249,7 +250,7 @@ void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
 		SunLightComponent->SetWorldRotation((-SunDir).Rotation());
 		SunLightComponent->SetIntensity(FMath::Max(0.0f, BaseSunIntensity) * SunFade);
 
-		const bool bSunVisible = SunElevationDegrees > JWeatherSkyRigConstants::TwilightStartDegrees;
+		const bool bSunVisible = SunElevationDegrees > JWeatherSkyRigConstants::SunVisibleMinElevationDegrees;
 		if (SunLightComponent->GetVisibleFlag() != bSunVisible)
 		{
 			SunLightComponent->SetVisibility(bSunVisible);

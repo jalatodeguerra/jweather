@@ -72,7 +72,7 @@ public:
 	float BaseSunIntensity = 10.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clock", meta = (ClampMin = "0.0"))
-	float BaseMoonIntensity = 1.2f;
+	float BaseMoonIntensity = 0.45f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float MoonPhase = 1.0f;
@@ -84,7 +84,7 @@ public:
 	FLinearColor MoonLightColor = FLinearColor(0.58f, 0.72f, 1.0f, 1.0f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon", meta = (ClampMin = "0.0"))
-	float NightSkyLightMinimumIntensity = 0.22f;
+	float NightSkyLightMinimumIntensity = 0.06f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon", meta = (ClampMin = "0.0"))
 	float MoonDiscDistanceCm = 350000.0f;

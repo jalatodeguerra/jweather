@@ -2621,7 +2621,7 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateMoonDiscMaterial(
 	}
 
 	Mat->SetShadingModel(MSM_Unlit);
-	Mat->BlendMode = BLEND_Opaque;
+	Mat->BlendMode = BLEND_Additive;
 	Mat->TwoSided = false;
 
 #if WITH_EDITORONLY_DATA
@@ -2711,6 +2711,22 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateMoonDiscMaterial(
 	UMaterialExpressionSaturate* LitMask = AddMaterialExpression<UMaterialExpressionSaturate>(Mat, 720, 220);
 	LitMask->Input.Connect(0, LitScaled);
 
+	// Fade emissive cleanly to 0 when JW_MoonPhase <= 0.02 so a new moon is 100% transparent under BLEND_Additive
+	UMaterialExpressionSubtract* PhaseFadeDelta = AddMaterialExpression<UMaterialExpressionSubtract>(Mat, 540, 360);
+	PhaseFadeDelta->A.Connect(0, PhaseSat);
+	PhaseFadeDelta->ConstB = 0.02f;
+
+	UMaterialExpressionMultiply* PhaseFadeScaled = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, 700, 360);
+	PhaseFadeScaled->A.Connect(0, PhaseFadeDelta);
+	PhaseFadeScaled->ConstB = 50.0f;
+
+	UMaterialExpressionSaturate* PhaseFade = AddMaterialExpression<UMaterialExpressionSaturate>(Mat, 860, 360);
+	PhaseFade->Input.Connect(0, PhaseFadeScaled);
+
+	UMaterialExpressionMultiply* LitMaskFaded = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, 880, 220);
+	LitMaskFaded->A.Connect(0, LitMask);
+	LitMaskFaded->B.Connect(0, PhaseFade);
+
 	// Subtle procedural crater noise (pure ALU, zero texture dependencies)
 	UMaterialExpressionMultiply* CraterCoord = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, -980, 480);
 	CraterCoord->A.Connect(0, VertexNormalWS);
@@ -2733,16 +2749,16 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateMoonDiscMaterial(
 	CraterShade->ConstB = 1.0f;
 	CraterShade->Alpha.Connect(0, CraterNoise);
 
-	// Combine JW_MoonColor * LitMask * CraterShade * 3.5x emissive glow
-	UMaterialExpressionMultiply* LitColor = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, 900, -40);
+	// Combine JW_MoonColor * LitMaskFaded * CraterShade * 3.5x emissive glow (0.0 adds nothing under BLEND_Additive)
+	UMaterialExpressionMultiply* LitColor = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, 1040, -40);
 	LitColor->A.Connect(0, MoonColorRGB);
-	LitColor->B.Connect(0, LitMask);
+	LitColor->B.Connect(0, LitMaskFaded);
 
-	UMaterialExpressionMultiply* CrateredColor = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, 1080, 80);
+	UMaterialExpressionMultiply* CrateredColor = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, 1220, 80);
 	CrateredColor->A.Connect(0, LitColor);
 	CrateredColor->B.Connect(0, CraterShade);
 
-	UMaterialExpressionMultiply* EmissiveOut = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, 1260, 80);
+	UMaterialExpressionMultiply* EmissiveOut = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, 1400, 80);
 	EmissiveOut->A.Connect(0, CrateredColor);
 	EmissiveOut->ConstB = 3.5f;
 

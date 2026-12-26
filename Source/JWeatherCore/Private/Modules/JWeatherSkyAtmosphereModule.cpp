@@ -392,7 +392,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	const float NightFactor = AJWeatherDefaultSkyRig::ComputeNightFactor(SunElevationDegrees);
 	const float MoonPhase = CurrentSkyRig ? CurrentSkyRig->GetEffectiveMoonPhase() : 1.0f;
 	const FLinearColor MoonLightColor = CurrentSkyRig ? CurrentSkyRig->MoonLightColor : FLinearColor(0.58f, 0.72f, 1.0f, 1.0f);
-	const float NightSkyLightMin = CurrentSkyRig ? FMath::Max(0.0f, CurrentSkyRig->NightSkyLightMinimumIntensity) : 0.22f;
+	const float NightSkyLightMin = CurrentSkyRig ? FMath::Max(0.0f, CurrentSkyRig->NightSkyLightMinimumIntensity) : NightSkyLightMinimumFallback;
 
 	// SkyAtmosphereComponent — UE 5.9 StateStream fast-path setters only.
 	if (AtmoFrag)
@@ -418,7 +418,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			Fog->SetStartDistance(FMath::Max(0.0f, FogFrag->StartDistance));
 			Fog->SetEndDistance(FMath::Max(0.0f, FogFrag->EndDistance));
 			const FLinearColor DayFogColor = FogFrag->FogInscatteringColor * AtmosphereTint;
-			const FLinearColor NightFogColor(0.05f, 0.08f, 0.16f, 1.0f);
+			const FLinearColor NightFogColor(0.006f, 0.012f, 0.028f, 1.0f);
 			Fog->SetFogInscatteringColor(FMath::Lerp(DayFogColor, NightFogColor, NightFactor));
 			Fog->SetVolumetricFogScatteringDistribution(
 				FMath::Clamp(FogFrag->VolumetricFogScatteringDistribution, -0.9f, 0.9f));
@@ -431,13 +431,13 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	{
 		const float SkyLightMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->SkyLightIntensityMultiplier) : 1.0f;
 		const float DayTargetSkyLight = FMath::Max(0.0f, CachedBaseSkyLightIntensity * SkyLightMult);
-		const float NightFloorSkyLight = FMath::Max(DayTargetSkyLight, NightSkyLightMin * (0.4f + 0.6f * MoonPhase));
+		const float NightTargetSkyLight = NightSkyLightMin * (0.35f + 0.65f * MoonPhase);
 		const float TargetSkyLightIntensity = FMath::Max(
 			0.0f,
-			FMath::Lerp(DayTargetSkyLight, NightFloorSkyLight, NightFactor) + FlashBoost);
+			FMath::Lerp(DayTargetSkyLight, NightTargetSkyLight, NightFactor) + FlashBoost);
 		SkyLight->SetIntensity(TargetSkyLightIntensity);
 
-		const FLinearColor NightSkyLightTint(0.32f, 0.44f, 0.72f, 1.0f);
+		const FLinearColor NightSkyLightTint(0.22f, 0.34f, 0.62f, 1.0f);
 		SkyLight->SetLightColor(FMath::Lerp(AtmosphereTint, NightSkyLightTint * AtmosphereTint, NightFactor));
 	}
 
@@ -448,7 +448,9 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	if (UDirectionalLightComponent* SunLight = BoundSunLight.Get())
 	{
 		const float SunMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->SunIntensityMultiplier) : 1.0f;
-		const float TargetSunIntensity = FMath::Max(0.0f, BaseSun * SunMult * SunHorizonFactor + FlashBoost);
+		const float TargetSunIntensity = (SunElevationDegrees <= -4.0f)
+			? 0.0f
+			: FMath::Max(0.0f, BaseSun * SunMult * SunHorizonFactor + FlashBoost);
 		SunLight->SetIntensity(TargetSunIntensity);
 		SunLight->SetLightColor(AtmosphereTint, true);
 	}
@@ -509,7 +511,8 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			}
 			if (!CloudAlbedoParamName.IsNone())
 			{
-				const FLinearColor NightCloudAlbedo(0.22f, 0.28f, 0.42f, 1.0f);
+				const float MoonCloudScale = 0.25f + 0.75f * MoonPhase;
+				const FLinearColor NightCloudAlbedo(0.06f * MoonCloudScale, 0.09f * MoonCloudScale, 0.18f * MoonCloudScale, 1.0f);
 				FLinearColor CloudAlbedo = FMath::Lerp(CloudFrag->CloudTint, NightCloudAlbedo, NightFactor);
 				CloudAlbedo.A = 0.5f;
 				CloudMID->SetVectorParameterValue(CloudAlbedoParamName, CloudAlbedo);
