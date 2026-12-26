@@ -1,0 +1,159 @@
+// Copyright JWeather. All Rights Reserved.
+
+#include "Data/JWeatherFragment.h"
+#include "NiagaraSystem.h"
+#include "Sound/SoundBase.h"
+
+void FJWeatherAtmosphereFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherAtmosphereFragment& Target = static_cast<const FJWeatherAtmosphereFragment&>(Other);
+
+	SunIntensityMultiplier = FMath::Lerp(SunIntensityMultiplier, Target.SunIntensityMultiplier, ClampedAlpha);
+	MoonIntensityMultiplier = FMath::Lerp(MoonIntensityMultiplier, Target.MoonIntensityMultiplier, ClampedAlpha);
+	SkyLightIntensityMultiplier = FMath::Lerp(SkyLightIntensityMultiplier, Target.SkyLightIntensityMultiplier, ClampedAlpha);
+	RayleighScatteringMultiplier = FMath::Lerp(RayleighScatteringMultiplier, Target.RayleighScatteringMultiplier, ClampedAlpha);
+	MieScatteringMultiplier = FMath::Lerp(MieScatteringMultiplier, Target.MieScatteringMultiplier, ClampedAlpha);
+	AerialPerspectiveDistanceScale = FMath::Lerp(AerialPerspectiveDistanceScale, Target.AerialPerspectiveDistanceScale, ClampedAlpha);
+	AtmosphereTint = FMath::Lerp(AtmosphereTint, Target.AtmosphereTint, ClampedAlpha);
+}
+
+void FJWeatherCloudFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherCloudFragment& Target = static_cast<const FJWeatherCloudFragment&>(Other);
+
+	Coverage = FMath::Lerp(Coverage, Target.Coverage, ClampedAlpha);
+	Density = FMath::Lerp(Density, Target.Density, ClampedAlpha);
+	AltitudeKm = FMath::Lerp(AltitudeKm, Target.AltitudeKm, ClampedAlpha);
+	LayerHeightKm = FMath::Lerp(LayerHeightKm, Target.LayerHeightKm, ClampedAlpha);
+	WindDriftSpeed = FMath::Lerp(WindDriftSpeed, Target.WindDriftSpeed, ClampedAlpha);
+	LightAttenuation = FMath::Lerp(LightAttenuation, Target.LightAttenuation, ClampedAlpha);
+	CloudTint = FMath::Lerp(CloudTint, Target.CloudTint, ClampedAlpha);
+}
+
+void FJWeatherFogFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherFogFragment& Target = static_cast<const FJWeatherFogFragment&>(Other);
+
+	FogDensity = FMath::Lerp(FogDensity, Target.FogDensity, ClampedAlpha);
+	FogHeightFalloff = FMath::Lerp(FogHeightFalloff, Target.FogHeightFalloff, ClampedAlpha);
+	StartDistance = FMath::Lerp(StartDistance, Target.StartDistance, ClampedAlpha);
+	EndDistance = FMath::Lerp(EndDistance, Target.EndDistance, ClampedAlpha);
+	FogInscatteringColor = FMath::Lerp(FogInscatteringColor, Target.FogInscatteringColor, ClampedAlpha);
+	VolumetricFogScatteringDistribution = FMath::Lerp(VolumetricFogScatteringDistribution, Target.VolumetricFogScatteringDistribution, ClampedAlpha);
+	VolumetricFogExtinctionScale = FMath::Lerp(VolumetricFogExtinctionScale, Target.VolumetricFogExtinctionScale, ClampedAlpha);
+	SkyLightInscatteringStrength = FMath::Lerp(SkyLightInscatteringStrength, Target.SkyLightInscatteringStrength, ClampedAlpha);
+}
+
+void FJWeatherPrecipitationFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherPrecipitationFragment& Target = static_cast<const FJWeatherPrecipitationFragment&>(Other);
+
+	RainIntensity = FMath::Lerp(RainIntensity, Target.RainIntensity, ClampedAlpha);
+	SnowIntensity = FMath::Lerp(SnowIntensity, Target.SnowIntensity, ClampedAlpha);
+	DustIntensity = FMath::Lerp(DustIntensity, Target.DustIntensity, ClampedAlpha);
+	ParticleSizeMultiplier = FMath::Lerp(ParticleSizeMultiplier, Target.ParticleSizeMultiplier, ClampedAlpha);
+	FallSpeedMultiplier = FMath::Lerp(FallSpeedMultiplier, Target.FallSpeedMultiplier, ClampedAlpha);
+
+	if (ClampedAlpha >= 0.5f)
+	{
+		if (Target.PrecipitationTypeTag.IsValid())
+		{
+			PrecipitationTypeTag = Target.PrecipitationTypeTag;
+		}
+		if (!Target.NiagaraSystemOverride.IsNull())
+		{
+			NiagaraSystemOverride = Target.NiagaraSystemOverride;
+		}
+	}
+}
+
+FVector FJWeatherWindFragment::GetWindDirectionVector() const
+{
+	const float Radians = FMath::DegreesToRadians(WindDirectionDegrees);
+	return FVector(FMath::Cos(Radians), FMath::Sin(Radians), 0.0f).GetSafeNormal();
+}
+
+void FJWeatherWindFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherWindFragment& Target = static_cast<const FJWeatherWindFragment&>(Other);
+
+	// Shortest-arc circular interpolation normalized to [0, 360)
+	const float DeltaAngle = FMath::FindDeltaAngleDegrees(WindDirectionDegrees, Target.WindDirectionDegrees);
+	float BlendedAngle = FMath::Fmod(WindDirectionDegrees + DeltaAngle * ClampedAlpha, 360.0f);
+	if (BlendedAngle < 0.0f)
+	{
+		BlendedAngle += 360.0f;
+	}
+	WindDirectionDegrees = BlendedAngle;
+
+	WindSpeed = FMath::Lerp(WindSpeed, Target.WindSpeed, ClampedAlpha);
+	GustStrength = FMath::Lerp(GustStrength, Target.GustStrength, ClampedAlpha);
+	GustFrequency = FMath::Lerp(GustFrequency, Target.GustFrequency, ClampedAlpha);
+	Turbulence = FMath::Lerp(Turbulence, Target.Turbulence, ClampedAlpha);
+}
+
+void FJWeatherSurfaceFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherSurfaceFragment& Target = static_cast<const FJWeatherSurfaceFragment&>(Other);
+
+	TargetWetness = FMath::Lerp(TargetWetness, Target.TargetWetness, ClampedAlpha);
+	WetnessAccumulationRate = FMath::Lerp(WetnessAccumulationRate, Target.WetnessAccumulationRate, ClampedAlpha);
+	WetnessDryingRate = FMath::Lerp(WetnessDryingRate, Target.WetnessDryingRate, ClampedAlpha);
+	TargetSnowAccumulation = FMath::Lerp(TargetSnowAccumulation, Target.TargetSnowAccumulation, ClampedAlpha);
+	SnowAccumulationRate = FMath::Lerp(SnowAccumulationRate, Target.SnowAccumulationRate, ClampedAlpha);
+	SnowMeltRate = FMath::Lerp(SnowMeltRate, Target.SnowMeltRate, ClampedAlpha);
+	TemperatureCelsius = FMath::Lerp(TemperatureCelsius, Target.TemperatureCelsius, ClampedAlpha);
+	Humidity = FMath::Lerp(Humidity, Target.Humidity, ClampedAlpha);
+	PuddleRippleMultiplier = FMath::Lerp(PuddleRippleMultiplier, Target.PuddleRippleMultiplier, ClampedAlpha);
+}
+
+void FJWeatherAudioFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherAudioFragment& Target = static_cast<const FJWeatherAudioFragment&>(Other);
+
+	AmbientVolumeMultiplier = FMath::Lerp(AmbientVolumeMultiplier, Target.AmbientVolumeMultiplier, ClampedAlpha);
+	IndoorLowPassCutoffHz = FMath::Lerp(IndoorLowPassCutoffHz, Target.IndoorLowPassCutoffHz, ClampedAlpha);
+	MinThunderDelaySeconds = FMath::Lerp(MinThunderDelaySeconds, Target.MinThunderDelaySeconds, ClampedAlpha);
+	MaxThunderDelaySeconds = FMath::Lerp(MaxThunderDelaySeconds, Target.MaxThunderDelaySeconds, ClampedAlpha);
+
+	if (ClampedAlpha >= 0.5f)
+	{
+		if (!Target.RainLoopSound.IsNull())
+		{
+			RainLoopSound = Target.RainLoopSound;
+		}
+		if (!Target.WindLoopSound.IsNull())
+		{
+			WindLoopSound = Target.WindLoopSound;
+		}
+		if (!Target.ThunderSound.IsNull())
+		{
+			ThunderSound = Target.ThunderSound;
+		}
+	}
+}
+
+void FJWeatherLightningFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherLightningFragment& Target = static_cast<const FJWeatherLightningFragment&>(Other);
+
+	StrikesPerMinute = FMath::Lerp(StrikesPerMinute, Target.StrikesPerMinute, ClampedAlpha);
+	FlashIntensity = FMath::Lerp(FlashIntensity, Target.FlashIntensity, ClampedAlpha);
+	FlashColor = FMath::Lerp(FlashColor, Target.FlashColor, ClampedAlpha);
+	MinStrikeRadiusCm = FMath::Lerp(MinStrikeRadiusCm, Target.MinStrikeRadiusCm, ClampedAlpha);
+	MaxStrikeRadiusCm = FMath::Lerp(MaxStrikeRadiusCm, Target.MaxStrikeRadiusCm, ClampedAlpha);
+
+	if (ClampedAlpha >= 0.5f)
+	{
+		bEnabled = Target.bEnabled;
+		bTriggerGameplayEvents = Target.bTriggerGameplayEvents;
+	}
+}
