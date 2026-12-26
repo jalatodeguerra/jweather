@@ -612,10 +612,9 @@ bool FJWeatherPresetBuildStateTest::RunTest(const FString& Parameters)
 	Precip.SnowIntensity = 0.0f;
 	Precip.FallSpeedMultiplier = 1.4f;
 
-	using FFragmentElement = decltype(Preset->Fragments)::ElementType;
-	Preset->Fragments.Add(FFragmentElement::Make(Atmo));
-	Preset->Fragments.Add(FFragmentElement::Make(Wind));
-	Preset->Fragments.Add(FFragmentElement::Make(Precip));
+	Preset->SetFragment(Atmo);
+	Preset->SetFragment(Wind);
+	Preset->SetFragment(Precip);
 
 	Preset->CustomScalars.Add(CustomScalarTag, 1.75f);
 	const FLinearColor ExpectedSkyOverride(0.15f, 0.25f, 0.45f, 1.0f);

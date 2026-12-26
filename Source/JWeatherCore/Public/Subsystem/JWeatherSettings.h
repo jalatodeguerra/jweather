@@ -42,5 +42,11 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Driver")
 	TSubclassOf<UJWeatherDriver> DefaultDriverClass;
 
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Replication")
+	bool bAutoSpawnReplicationActor = true;
+
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Replication", meta = (ClampMin = "0.1"))
+	float SurfaceSyncIntervalSeconds = 2.0f;
+
 	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
 };

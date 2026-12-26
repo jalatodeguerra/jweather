@@ -3,20 +3,31 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
 #include "Data/JWeatherState.h"
+#include "Data/JWeatherTypes.h"
+#include "Simulation/JWeatherSurfaceSimulator.h"
+#include "Spatial/JWeatherStormCell.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "UObject/WeakObjectPtr.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 #include "JWeatherWorldSubsystem.generated.h"
 
+class AJWeatherExclusionVolume;
+class AJWeatherReplicationActor;
+class AJWeatherVolume;
 class UCurveFloat;
 class UJWeatherDriver;
 class UJWeatherModule;
+class UJWeatherOcclusionComponent;
 class UJWeatherPreset;
+struct FJWeatherReplicatedGlobalState;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FJWeatherOnPresetChanged, UJWeatherPreset*, NewPreset);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FJWeatherOnStateUpdated, const FJWeatherState&, ResolvedState);
 
 /**
- * Per-world orchestrator for weather presets, transitions, drivers, modules, and time providers.
+ * Per-world orchestrator for weather presets, transitions, drivers, modules, time providers,
+ * surface simulation, spatial volumes, storm cells, occlusion, and multiplayer replication.
  */
 UCLASS()
 class JWEATHERCORE_API UJWeatherWorldSubsystem : public UTickableWorldSubsystem
@@ -26,6 +37,7 @@ class JWEATHERCORE_API UJWeatherWorldSubsystem : public UTickableWorldSubsystem
 public:
 	// USubsystem interface
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Deinitialize() override;
 
 	// FTickableGameObject interface
@@ -49,6 +61,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Subsystem")
 	FJWeatherState SampleWeatherAtLocation(const FVector& WorldLocation) const;
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Spatial")
+	float GetWeatherTimeSeconds() const;
 
 	// Driver
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Subsystem")
@@ -74,6 +89,71 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Subsystem")
 	UObject* GetTimeProvider() const;
 
+	// Spatial volumes
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Spatial")
+	void RegisterWeatherVolume(AJWeatherVolume* Volume);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Spatial")
+	void UnregisterWeatherVolume(AJWeatherVolume* Volume);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Spatial")
+	void RegisterExclusionVolume(AJWeatherExclusionVolume* Volume);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Spatial")
+	void UnregisterExclusionVolume(AJWeatherExclusionVolume* Volume);
+
+	// Moving storm cells
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Spatial")
+	int32 AddStormCell(const FJWeatherStormCell& Cell);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Spatial")
+	bool RemoveStormCell(int32 CellId);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Spatial")
+	void ClearStormCells();
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Spatial")
+	const TArray<FJWeatherStormCell>& GetStormCells() const;
+
+	// Surface simulator
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Simulation")
+	void SetSurfaceSimulationEnabled(bool bEnable);
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Simulation")
+	bool IsSurfaceSimulationEnabled() const;
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Simulation")
+	void SetSurfaceSimStateImmediate(const FJWeatherSurfaceSimState& NewState);
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Simulation")
+	const FJWeatherSurfaceSimState& GetSurfaceSimState() const;
+
+	// Occlusion
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Occlusion")
+	void RegisterOcclusionComponent(UJWeatherOcclusionComponent* Component);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Occlusion")
+	void UnregisterOcclusionComponent(UJWeatherOcclusionComponent* Component);
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Occlusion")
+	UJWeatherOcclusionComponent* GetOcclusionComponent() const;
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Occlusion")
+	float GetShelterFactorAtLocation(const FVector& WorldLocation) const;
+
+	// Multiplayer replication
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Replication")
+	void RegisterReplicationActor(AJWeatherReplicationActor* Actor);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Replication")
+	void UnregisterReplicationActor(AJWeatherReplicationActor* Actor);
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Replication")
+	AJWeatherReplicationActor* GetReplicationActor() const;
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Replication")
+	AJWeatherReplicationActor* EnsureReplicationActor();
+
 	// Editor preview
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Subsystem")
 	void SetEditorPreviewEnabled(bool bEnable);
@@ -93,6 +173,10 @@ protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
+	void HandleReplicatedGlobalStateChanged(const FJWeatherReplicatedGlobalState& State);
+	void HandleReplicatedStormCellsChanged(const TArray<FJWeatherStormCell>& Cells);
+	void PruneExpiredStormCells(float CurrentWeatherTime);
+
 	UPROPERTY(Transient)
 	TObjectPtr<UJWeatherPreset> CurrentPreset;
 
@@ -114,10 +198,31 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UJWeatherModule>> Modules;
 
-	TWeakObjectPtr<UObject> TimeProvider;
+	UPROPERTY(Transient)
+	TArray<FJWeatherStormCell> ActiveStormCells;
 
+	UPROPERTY(Transient)
+	FJWeatherSurfaceSimulator SurfaceSimulator;
+
+	TArray<TWeakObjectPtr<AJWeatherVolume>> WeatherVolumes;
+	TArray<TWeakObjectPtr<AJWeatherExclusionVolume>> ExclusionVolumes;
+
+	TWeakObjectPtr<UObject> TimeProvider;
+	TWeakObjectPtr<UJWeatherOcclusionComponent> OcclusionComponent;
+	TWeakObjectPtr<AJWeatherReplicationActor> ReplicationActor;
+
+	FDelegateHandle ReplicatedGlobalStateHandle;
+	FDelegateHandle ReplicatedStormCellsHandle;
+
+	int32 NextStormCellId = 1;
+	int32 CurrentSeed = 1337;
+	float WeatherTimeSeconds = 0.0f;
 	float TransitionElapsed = 0.0f;
 	float ActiveTransitionDuration = 0.0f;
+	float SurfaceSyncAccumulator = 0.0f;
+	float SurfaceSyncIntervalSeconds = 2.0f;
 	bool bIsTransitioning = false;
 	bool bEditorPreviewEnabled = true;
+	bool bSimulateSurfaceAccumulation = true;
+	bool bAutoSpawnReplicationActor = true;
 };

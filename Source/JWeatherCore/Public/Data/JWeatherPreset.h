@@ -42,6 +42,30 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "JWeather")
 	TMap<FGameplayTag, FLinearColor> CustomColors;
 
+	template <typename T>
+	void SetFragment(const T& InFragment)
+	{
+		static_assert(TIsDerivedFrom<T, FJWeatherFragment>::Value, "T must derive from FJWeatherFragment.");
+		const UScriptStruct* StructType = T::StaticStruct();
+		if (!StructType || StructType == FJWeatherFragment::StaticStruct())
+		{
+			return;
+		}
+
+		TInstancedStruct<FJWeatherFragment> NewFragment = TInstancedStruct<FJWeatherFragment>::Make<T>(InFragment);
+
+		for (TInstancedStruct<FJWeatherFragment>& Existing : Fragments)
+		{
+			if (Existing.IsValid() && Existing.GetScriptStruct() == StructType)
+			{
+				Existing = MoveTemp(NewFragment);
+				return;
+			}
+		}
+
+		Fragments.Add(MoveTemp(NewFragment));
+	}
+
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather")
 	FJWeatherState BuildWeatherState() const;
 
