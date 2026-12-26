@@ -67,6 +67,12 @@ struct JWEATHERCORE_API FJWeatherAtmosphereFragment : public FJWeatherFragment
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Atmosphere", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float RainbowIntensity = 0.0f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Atmosphere", meta = (ClampMin = "0.2", ClampMax = "5.0"))
+	float SunSize = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Atmosphere", meta = (ClampMin = "0.2", ClampMax = "5.0"))
+	float MoonSize = 1.0f;
+
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 };
 
@@ -125,6 +131,18 @@ struct JWEATHERCORE_API FJWeatherCloudFragment : public FJWeatherFragment
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float VolumetricCloudOpacity = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "100.0"))
+	float CloudVariationSeed = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float CloudShapeWarp = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float AnvilStormWeight = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float LenticularWeight = 0.0f;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 };

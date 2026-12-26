@@ -552,6 +552,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 
 	const float NightFactor = AJWeatherDefaultSkyRig::ComputeNightFactor(SunElevationDegrees);
 	const float MoonPhase = CurrentSkyRig ? CurrentSkyRig->GetEffectiveMoonPhase() : 1.0f;
+	const float PhaseLighting = FMath::Pow(FMath::Clamp(MoonPhase, 0.0f, 1.0f), 1.35f);
 	const FLinearColor MoonLightColor = CurrentSkyRig ? CurrentSkyRig->MoonLightColor : FLinearColor(0.58f, 0.72f, 1.0f, 1.0f);
 	const float NightSkyLightMin = CurrentSkyRig ? FMath::Max(0.0f, CurrentSkyRig->NightSkyLightMinimumIntensity) : NightSkyLightMinimumFallback;
 
@@ -579,7 +580,10 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			Fog->SetStartDistance(FMath::Max(0.0f, FogFrag->StartDistance));
 			Fog->SetEndDistance(FMath::Max(0.0f, FogFrag->EndDistance));
 			const FLinearColor DayFogColor = FogFrag->FogInscatteringColor * AtmosphereTint;
-			const FLinearColor NightFogColor(0.006f, 0.012f, 0.028f, 1.0f);
+			const FLinearColor NightFogColor = FMath::Lerp(
+				FLinearColor(0.002f, 0.004f, 0.010f, 1.0f),
+				FLinearColor(0.018f, 0.028f, 0.055f, 1.0f),
+				PhaseLighting);
 			Fog->SetFogInscatteringColor(FMath::Lerp(DayFogColor, NightFogColor, NightFactor));
 			Fog->SetVolumetricFogScatteringDistribution(
 				FMath::Clamp(FogFrag->VolumetricFogScatteringDistribution, -0.9f, 0.9f));
@@ -592,8 +596,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	{
 		const float SkyLightMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->SkyLightIntensityMultiplier) : 1.0f;
 		const float DayTargetSkyLight = FMath::Max(0.0f, CachedBaseSkyLightIntensity * SkyLightMult);
-		const float NightFloor = FMath::Max(NightSkyLightMin, 0.12f);
-		const float NightTargetSkyLight = NightFloor * (0.4f + 0.6f * MoonPhase);
+		const float NightTargetSkyLight = FMath::Lerp(0.015f, FMath::Max(0.26f, NightSkyLightMin * 4.0f), PhaseLighting);
 		const float TargetSkyLightIntensity = FMath::Max(
 			0.0f,
 			FMath::Lerp(DayTargetSkyLight, NightTargetSkyLight, NightFactor) + FlashBoost);
@@ -630,13 +633,19 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 		{
 			SunLight->SetBloomScale(TargetBloomScale);
 		}
+
+		const float SunSize = AtmoFrag ? FMath::Clamp(AtmoFrag->SunSize, 0.2f, 5.0f) : 1.0f;
+		const float DesiredSunAngle = FMath::Clamp(0.5357f * FMath::Pow(SunSize, 1.5f), 0.15f, 8.0f);
+		if (FMath::Abs(SunLight->LightSourceAngle - DesiredSunAngle) > 0.02f)
+		{
+			SunLight->SetLightSourceAngle(DesiredSunAngle);
+		}
 	}
 
 	if (UDirectionalLightComponent* MoonLight = BoundMoonLight.Get())
 	{
 		const float MoonMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->MoonIntensityMultiplier) : 1.0f;
-		const float PhaseIntensityScale = 0.15f + 0.85f * MoonPhase;
-		const float TargetMoonIntensity = FMath::Max(0.0f, BaseMoon * MoonMult * MoonHorizonFactor * PhaseIntensityScale);
+		const float TargetMoonIntensity = FMath::Max(0.0f, BaseMoon * MoonMult * MoonHorizonFactor * PhaseLighting);
 		MoonLight->SetIntensity(TargetMoonIntensity);
 		MoonLight->SetLightColor(MoonLightColor * AtmosphereTint, true);
 	}
@@ -696,38 +705,47 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	{
 		if (CloudFrag)
 		{
+			const float StormFactor = FMath::Clamp(CloudFrag->LightAttenuation, 0.0f, 1.0f);
+			const float VariationSeed = FMath::Clamp(CloudFrag->CloudVariationSeed, 0.0f, 100.0f);
+			const float ShapeWarp = FMath::Clamp(CloudFrag->CloudShapeWarp, 0.0f, 1.0f);
+			const float AnvilW = FMath::Clamp(CloudFrag->AnvilStormWeight, 0.0f, 1.0f);
+			const float LenticularW = FMath::Clamp(CloudFrag->LenticularWeight, 0.0f, 1.0f);
+
 			if (!CloudCoverageParamName.IsNone())
 			{
-				const float MappedCoverage = FMath::Lerp(CoverageOutputMin, CoverageOutputMax, FMath::Clamp(CloudFrag->Coverage, 0.0f, 1.0f));
+				const float BaseMappedCoverage = FMath::Lerp(CoverageOutputMin, CoverageOutputMax, FMath::Clamp(CloudFrag->Coverage, 0.0f, 1.0f));
+				const float MappedCoverage = FMath::Clamp(BaseMappedCoverage + StormFactor * 0.14f, CoverageOutputMin, 0.38f);
 				CloudMID->SetScalarParameterValue(CloudCoverageParamName, MappedCoverage);
 			}
 			if (!CloudDensityParamName.IsNone())
 			{
+				const float BaseMappedDensity = FMath::Lerp(DensityOutputMin, DensityOutputMax, FMath::Clamp(CloudFrag->Density, 0.0f, 1.0f));
 				const float MappedDensity = bHideCloudForOpacity
 					? 0.0f
-					: FMath::Lerp(DensityOutputMin, DensityOutputMax, FMath::Clamp(CloudFrag->Density, 0.0f, 1.0f)) * VolumetricOpacity;
+					: BaseMappedDensity * (1.0f + StormFactor * 0.65f) * VolumetricOpacity;
 				CloudMID->SetScalarParameterValue(CloudDensityParamName, MappedDensity);
 			}
 			if (!StormCloudsParamName.IsNone())
 			{
-				const float StormFactor = FMath::Clamp(CloudFrag->LightAttenuation, 0.0f, 1.0f);
-				CloudMID->SetScalarParameterValue(StormCloudsParamName, StormFactor);
+				CloudMID->SetScalarParameterValue(StormCloudsParamName, StormFactor * 0.60f);
 			}
 			const float NightCloudVis = FMath::Clamp(CloudFrag->NightCloudVisibility, 0.0f, 2.0f);
 			if (!CloudAlbedoParamName.IsNone())
 			{
-				const float MoonCloudScale = (0.35f + 0.65f * MoonPhase) * NightCloudVis;
+				const FLinearColor DayStormSlate(0.32f, 0.36f, 0.44f, 1.0f);
+				const FLinearColor DayCloudAlbedo = FMath::Lerp(CloudFrag->CloudTint, DayStormSlate, StormFactor * 0.72f);
+				const float MoonCloudScale = FMath::Lerp(0.10f, 1.15f, PhaseLighting) * NightCloudVis;
 				const FLinearColor NightCloudAlbedo(0.38f * MoonCloudScale, 0.46f * MoonCloudScale, 0.72f * MoonCloudScale, 1.0f);
-				FLinearColor CloudAlbedo = FMath::Lerp(CloudFrag->CloudTint, NightCloudAlbedo, NightFactor);
+				FLinearColor CloudAlbedo = FMath::Lerp(DayCloudAlbedo, NightCloudAlbedo, NightFactor);
 				CloudAlbedo.A = 0.5f;
 				CloudMID->SetVectorParameterValue(CloudAlbedoParamName, CloudAlbedo);
 			}
 			if (!StormAlbedoParamName.IsNone())
 			{
-				const FLinearColor DayStormAlbedo(0.18f, 0.20f, 0.24f, 1.0f);
-				const FLinearColor NightStormAlbedo(0.22f * NightCloudVis, 0.24f * NightCloudVis, 0.40f * NightCloudVis, 1.0f);
-				FLinearColor StormAlbedo = FMath::Lerp(DayStormAlbedo, NightStormAlbedo, NightFactor);
-				StormAlbedo.A = 1.0f;
+				const FLinearColor DayStormAlbedo(0.24f, 0.28f, 0.36f, 0.45f);
+				const float NightStormBoost = FMath::Lerp(0.30f, 1.0f, PhaseLighting) * NightCloudVis;
+				const FLinearColor NightStormAlbedo(0.24f * NightStormBoost, 0.28f * NightStormBoost, 0.42f * NightStormBoost, 0.45f);
+				const FLinearColor StormAlbedo = FMath::Lerp(DayStormAlbedo, NightStormAlbedo, NightFactor);
 				CloudMID->SetVectorParameterValue(StormAlbedoParamName, StormAlbedo);
 			}
 			if (!MultiscatterParamName.IsNone())
@@ -746,11 +764,12 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			const float StratusW = FMath::Clamp(CloudFrag->StratusWeight, 0.0f, 1.0f);
 			const float CirrusW = FMath::Clamp(CloudFrag->CirrusCoverage, 0.0f, 1.0f);
 
+			const float EffectiveToweringW = FMath::Clamp(ToweringW + AnvilW * 0.65f, 0.0f, 1.5f);
 			const FLinearColor CloudTypeVec(
-				FMath::Max(0.05f, CumulusW),
-				FMath::Max(0.05f, ToweringW),
-				FMath::Max(0.05f, MackerelW + CirrusW * 0.5f),
-				FMath::Lerp(1.2f, 2.8f, ToweringW));
+				FMath::Max(0.05f, CumulusW * (1.0f - LenticularW * 0.30f)),
+				FMath::Max(0.05f, EffectiveToweringW),
+				FMath::Max(0.05f, MackerelW + CirrusW * 0.5f + LenticularW * 0.45f),
+				FMath::Lerp(1.2f, 3.6f, FMath::Clamp(ToweringW * 0.7f + AnvilW * 0.8f, 0.0f, 1.0f)));
 
 			const FLinearColor CloudTypeMaskVec(
 				CumulusW,
@@ -776,6 +795,42 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			if (!CloudGlobalScaleParamName.IsNone())
 			{
 				CloudMID->SetScalarParameterValue(CloudGlobalScaleParamName, BaseGlobalScale / ScaleMult);
+			}
+			if (!GlobalTexturePlacementParamName.IsNone())
+			{
+				CloudMID->SetVectorParameterValue(
+					GlobalTexturePlacementParamName,
+					FLinearColor(
+						VariationSeed * 0.137f,
+						VariationSeed * 0.293f,
+						FMath::Fmod(VariationSeed * 37.0f, 360.0f),
+						0.0f));
+			}
+			if (!NoiseStrengthParamName.IsNone())
+			{
+				const float WarpScale = FMath::Lerp(0.35f, 1.25f, ShapeWarp);
+				const float LenticularSmooth = FMath::Lerp(1.0f, 0.45f, LenticularW);
+				const float BillowStrength = WarpScale * LenticularSmooth;
+				CloudMID->SetVectorParameterValue(
+					NoiseStrengthParamName,
+					FLinearColor(
+						BillowStrength * (0.75f + AnvilW * 0.35f),
+						BillowStrength * 0.60f,
+						BillowStrength * (0.45f + ShapeWarp * 0.30f),
+						0.0f));
+			}
+			if (!NoiseBiasParamName.IsNone())
+			{
+				const float BaseBias = FMath::Lerp(-0.08f, 0.08f, ShapeWarp);
+				const float LenticularShift = LenticularW * 0.22f;
+				const float AnvilContrast = AnvilW * 0.12f;
+				CloudMID->SetVectorParameterValue(
+					NoiseBiasParamName,
+					FLinearColor(
+						BaseBias + LenticularShift - AnvilContrast,
+						LenticularShift * 0.85f,
+						FMath::Clamp(0.10f + AnvilW * 0.25f - LenticularW * 0.18f, -0.25f, 0.5f),
+						0.0f));
 			}
 
 			if (WindFrag && !WindControlsParamName.IsNone())

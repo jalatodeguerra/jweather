@@ -75,7 +75,7 @@ public:
 	float BaseSunIntensity = 10.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clock", meta = (ClampMin = "0.0"))
-	float BaseMoonIntensity = 0.45f;
+	float BaseMoonIntensity = 2.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float MoonPhase = 1.0f;

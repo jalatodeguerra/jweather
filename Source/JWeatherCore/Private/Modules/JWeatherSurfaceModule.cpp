@@ -130,6 +130,10 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_StratusWeight, Clouds->StratusWeight);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_PaintedCloudOpacity, Clouds->PaintedCloudOpacity);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_VolumetricCloudOpacity, Clouds->VolumetricCloudOpacity);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudVariationSeed, Clouds->CloudVariationSeed);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudShapeWarp, Clouds->CloudShapeWarp);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_AnvilStormWeight, Clouds->AnvilStormWeight);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_LenticularWeight, Clouds->LenticularWeight);
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudTint, Clouds->CloudTint);
 	}
 	else
@@ -150,6 +154,10 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_StratusWeight, 0.0f);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_PaintedCloudOpacity, 0.0f);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_VolumetricCloudOpacity, 1.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudVariationSeed, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudShapeWarp, 0.35f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_AnvilStormWeight, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_LenticularWeight, 0.0f);
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudTint, FLinearColor::White);
 	}
 
@@ -158,11 +166,15 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 	{
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_AtmosphereTint, Atmosphere->AtmosphereTint);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_RainbowIntensity, Atmosphere->RainbowIntensity);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunSize, Atmosphere->SunSize);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_MoonSize, Atmosphere->MoonSize);
 	}
 	else
 	{
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_AtmosphereTint, FLinearColor::White);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_RainbowIntensity, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunSize, 1.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_MoonSize, 1.0f);
 	}
 
 	// Lightning flash (query registered precipitation FX module if present to avoid zero-flicker)

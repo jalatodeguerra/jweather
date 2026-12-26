@@ -46,7 +46,7 @@ public:
 	float BaseSunIntensityFallback = 10.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky", meta = (ClampMin = "0.0"))
-	float BaseMoonIntensityFallback = 0.45f;
+	float BaseMoonIntensityFallback = 2.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky", meta = (ClampMin = "0.0"))
 	float BaseSkyLightIntensityFallback = 1.0f;
@@ -99,6 +99,15 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
 	FName StormAlbedoParamName = TEXT("Storm_AlbedoColor");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName GlobalTexturePlacementParamName = TEXT("Layout_GlobalTexturePlacement");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName NoiseBiasParamName = TEXT("Noise_Bias");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
+	FName NoiseStrengthParamName = TEXT("Noise_Strength");
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
 	float CoverageOutputMin = -0.38f;
@@ -164,7 +173,7 @@ private:
 	FLinearColor CachedBaseRayleighScattering = FLinearColor(0.175287f, 0.409607f, 1.0f, 1.0f);
 	float CachedBaseMieScatteringScale = 0.003996f;
 	float CachedBaseSunIntensity = 10.0f;
-	float CachedBaseMoonIntensity = 0.45f;
+	float CachedBaseMoonIntensity = 2.2f;
 	float CachedBaseSkyLightIntensity = 1.0f;
 
 	float PendingLightningFlashBoost = 0.0f;

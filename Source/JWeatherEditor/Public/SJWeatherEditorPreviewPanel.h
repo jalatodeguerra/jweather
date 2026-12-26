@@ -43,6 +43,7 @@ private:
 	void HandleSpawnStormCell();
 	void HandleClearStormCells();
 	void HandleTriggerLightning();
+	void HandleRandomizeClouds();
 
 	TSharedRef<SWidget> BuildSectionHeader(const FText& Title) const;
 	TSharedRef<SWidget> BuildSliderRow(

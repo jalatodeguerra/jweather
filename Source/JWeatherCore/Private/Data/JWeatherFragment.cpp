@@ -19,6 +19,8 @@ void FJWeatherAtmosphereFragment::BlendWith(const FJWeatherFragment& Other, floa
 	AtmosphereTint = FMath::Lerp(AtmosphereTint, Target.AtmosphereTint, ClampedAlpha);
 	LightShaftBloomScale = FMath::Lerp(LightShaftBloomScale, Target.LightShaftBloomScale, ClampedAlpha);
 	RainbowIntensity = FMath::Lerp(RainbowIntensity, Target.RainbowIntensity, ClampedAlpha);
+	SunSize = FMath::Lerp(SunSize, Target.SunSize, ClampedAlpha);
+	MoonSize = FMath::Lerp(MoonSize, Target.MoonSize, ClampedAlpha);
 
 	if (ClampedAlpha >= 0.5f)
 	{
@@ -47,6 +49,10 @@ void FJWeatherCloudFragment::BlendWith(const FJWeatherFragment& Other, float Alp
 	StratusWeight = FMath::Lerp(StratusWeight, Target.StratusWeight, ClampedAlpha);
 	PaintedCloudOpacity = FMath::Lerp(PaintedCloudOpacity, Target.PaintedCloudOpacity, ClampedAlpha);
 	VolumetricCloudOpacity = FMath::Lerp(VolumetricCloudOpacity, Target.VolumetricCloudOpacity, ClampedAlpha);
+	CloudVariationSeed = FMath::Lerp(CloudVariationSeed, Target.CloudVariationSeed, ClampedAlpha);
+	CloudShapeWarp = FMath::Lerp(CloudShapeWarp, Target.CloudShapeWarp, ClampedAlpha);
+	AnvilStormWeight = FMath::Lerp(AnvilStormWeight, Target.AnvilStormWeight, ClampedAlpha);
+	LenticularWeight = FMath::Lerp(LenticularWeight, Target.LenticularWeight, ClampedAlpha);
 
 	if (ClampedAlpha >= 0.5f)
 	{

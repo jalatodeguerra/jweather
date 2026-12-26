@@ -735,6 +735,10 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 	CloudFrom.StratusWeight = 0.8f;
 	CloudFrom.PaintedCloudOpacity = 0.2f;
 	CloudFrom.VolumetricCloudOpacity = 1.0f;
+	CloudFrom.CloudVariationSeed = 10.0f;
+	CloudFrom.CloudShapeWarp = 0.2f;
+	CloudFrom.AnvilStormWeight = 0.1f;
+	CloudFrom.LenticularWeight = 0.8f;
 
 	FJWeatherCloudFragment CloudTo;
 	CloudTo.CloudType = EJWeatherCloudType::ToweringCumulonimbus;
@@ -747,6 +751,10 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 	CloudTo.StratusWeight = 0.0f;
 	CloudTo.PaintedCloudOpacity = 1.0f;
 	CloudTo.VolumetricCloudOpacity = 0.2f;
+	CloudTo.CloudVariationSeed = 50.0f;
+	CloudTo.CloudShapeWarp = 0.8f;
+	CloudTo.AnvilStormWeight = 0.9f;
+	CloudTo.LenticularWeight = 0.0f;
 
 	// Below 0.5 alpha retains source CloudType while linearly blending floats
 	{
@@ -762,17 +770,25 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 		TestEqual(TEXT("Cloud.Alpha025.StratusWeight"), Blended.StratusWeight, 0.6f, Tol);
 		TestEqual(TEXT("Cloud.Alpha025.PaintedCloudOpacity"), Blended.PaintedCloudOpacity, 0.4f, Tol);
 		TestEqual(TEXT("Cloud.Alpha025.VolumetricCloudOpacity"), Blended.VolumetricCloudOpacity, 0.8f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.CloudVariationSeed"), Blended.CloudVariationSeed, 20.0f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.CloudShapeWarp"), Blended.CloudShapeWarp, 0.35f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.AnvilStormWeight"), Blended.AnvilStormWeight, 0.3f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.LenticularWeight"), Blended.LenticularWeight, 0.6f, Tol);
 	}
 
 	FJWeatherAtmosphereFragment AtmoFrom;
 	AtmoFrom.bEnableLightShafts = true;
 	AtmoFrom.LightShaftBloomScale = 0.2f;
 	AtmoFrom.RainbowIntensity = 0.0f;
+	AtmoFrom.SunSize = 0.6f;
+	AtmoFrom.MoonSize = 1.0f;
 
 	FJWeatherAtmosphereFragment AtmoTo;
 	AtmoTo.bEnableLightShafts = false;
 	AtmoTo.LightShaftBloomScale = 1.0f;
 	AtmoTo.RainbowIntensity = 0.8f;
+	AtmoTo.SunSize = 2.2f;
+	AtmoTo.MoonSize = 3.0f;
 
 	FJWeatherStylizedFragment StylizedFrom;
 	StylizedFrom.MilkyWayIntensity = 0.2f;
@@ -814,6 +830,10 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 			TestEqual(TEXT("State.StratusWeight"), OutCloud->StratusWeight, 0.4f, Tol);
 			TestEqual(TEXT("State.PaintedCloudOpacity"), OutCloud->PaintedCloudOpacity, 0.6f, Tol);
 			TestEqual(TEXT("State.VolumetricCloudOpacity"), OutCloud->VolumetricCloudOpacity, 0.6f, Tol);
+			TestEqual(TEXT("State.CloudVariationSeed"), OutCloud->CloudVariationSeed, 30.0f, Tol);
+			TestEqual(TEXT("State.CloudShapeWarp"), OutCloud->CloudShapeWarp, 0.5f, Tol);
+			TestEqual(TEXT("State.AnvilStormWeight"), OutCloud->AnvilStormWeight, 0.5f, Tol);
+			TestEqual(TEXT("State.LenticularWeight"), OutCloud->LenticularWeight, 0.4f, Tol);
 		}
 
 		const FJWeatherAtmosphereFragment* OutAtmo = BlendedState.FindFragment<FJWeatherAtmosphereFragment>();
@@ -823,6 +843,8 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 			TestFalse(TEXT("State.bEnableLightShafts"), OutAtmo->bEnableLightShafts);
 			TestEqual(TEXT("State.LightShaftBloomScale"), OutAtmo->LightShaftBloomScale, 0.6f, Tol);
 			TestEqual(TEXT("State.RainbowIntensity"), OutAtmo->RainbowIntensity, 0.4f, Tol);
+			TestEqual(TEXT("State.SunSize"), OutAtmo->SunSize, 1.4f, Tol);
+			TestEqual(TEXT("State.MoonSize"), OutAtmo->MoonSize, 2.0f, Tol);
 		}
 
 		const FJWeatherStylizedFragment* OutStylized = BlendedState.FindFragment<FJWeatherStylizedFragment>();

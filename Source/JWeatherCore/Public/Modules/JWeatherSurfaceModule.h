@@ -58,6 +58,12 @@ namespace FJWeatherMPCParams
 	static const FName JW_SkyboxBlend(TEXT("JW_SkyboxBlend"));
 	static const FName JW_SkyboxExposure(TEXT("JW_SkyboxExposure"));
 	static const FName JW_SkyboxRotationRad(TEXT("JW_SkyboxRotationRad"));
+	static const FName JW_SunSize(TEXT("JW_SunSize"));
+	static const FName JW_MoonSize(TEXT("JW_MoonSize"));
+	static const FName JW_CloudVariationSeed(TEXT("JW_CloudVariationSeed"));
+	static const FName JW_CloudShapeWarp(TEXT("JW_CloudShapeWarp"));
+	static const FName JW_AnvilStormWeight(TEXT("JW_AnvilStormWeight"));
+	static const FName JW_LenticularWeight(TEXT("JW_LenticularWeight"));
 
 	// Vectors
 	static const FName JW_WindDirection(TEXT("JW_WindDirection"));

@@ -279,8 +279,8 @@ void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
 	if (MoonLightComponent)
 	{
 		MoonLightComponent->SetWorldRotation((-MoonDir).Rotation());
-		const float PhaseIntensityScale = 0.15f + 0.85f * EffectivePhase;
-		MoonLightComponent->SetIntensity(FMath::Max(0.0f, BaseMoonIntensity) * MoonFade * PhaseIntensityScale);
+		const float PhaseLighting = FMath::Pow(FMath::Clamp(EffectivePhase, 0.0f, 1.0f), 1.35f);
+		MoonLightComponent->SetIntensity(FMath::Max(0.0f, BaseMoonIntensity) * MoonFade * PhaseLighting);
 		MoonLightComponent->SetLightColor(MoonLightColor, true);
 
 		const bool bMoonVisible = MoonElevationDegrees > JWeatherSkyRigConstants::TwilightStartDegrees;
