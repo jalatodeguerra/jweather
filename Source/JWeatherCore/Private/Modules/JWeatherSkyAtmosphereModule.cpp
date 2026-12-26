@@ -262,11 +262,27 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 		}
 		else if (CurrentMat != CloudMID)
 		{
-			OriginalCloudMaterial = CurrentMat;
-			CloudMID = UMaterialInstanceDynamic::Create(CurrentMat, this);
-			if (CloudMID)
+			// Unwrap any existing MID (for example, when PIE duplicates an Editor world that already had a preview MID).
+			// Unreal rejects a UMaterialInstanceDynamic as the Parent of another UMaterialInstanceDynamic.
+			UMaterialInterface* SourceParent = CurrentMat;
+			while (UMaterialInstanceDynamic* ExistingMID = Cast<UMaterialInstanceDynamic>(SourceParent))
 			{
-				DiscoveredCloudComponent->SetMaterial(CloudMID);
+				SourceParent = ExistingMID->Parent;
+			}
+
+			if (!SourceParent)
+			{
+				CloudMID = nullptr;
+				OriginalCloudMaterial.Reset();
+			}
+			else
+			{
+				OriginalCloudMaterial = SourceParent;
+				CloudMID = UMaterialInstanceDynamic::Create(SourceParent, this);
+				if (CloudMID)
+				{
+					DiscoveredCloudComponent->SetMaterial(CloudMID);
+				}
 			}
 		}
 	}
