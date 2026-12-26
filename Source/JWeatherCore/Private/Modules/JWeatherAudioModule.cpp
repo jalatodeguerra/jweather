@@ -25,12 +25,15 @@ namespace JWeatherAudioParams
 	static const FName ThunderDistance(TEXT("ThunderDistance"));
 	static const FName ThunderIntensity(TEXT("ThunderIntensity"));
 	static const FName ThunderTrigger(TEXT("ThunderTrigger"));
+
+	static const FSoftObjectPath DefaultUnifiedAmbiencePath(TEXT("/JWeather/Audio/MS_JWeather_Ambience.MS_JWeather_Ambience"));
 }
 
 UJWeatherAudioModule::UJWeatherAudioModule()
 {
 	ExecutionPriority = 50;
 	CurrentLowPassCutoffHz = OpenAirLowPassCutoffHz;
+	DefaultRainSound = TSoftObjectPtr<USoundBase>(JWeatherAudioParams::DefaultUnifiedAmbiencePath);
 }
 
 float UJWeatherAudioModule::QueueThunderForStrike(const FVector& StrikeLocation, float DistanceCm, float Intensity)
@@ -127,19 +130,15 @@ void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState
 		&& World->GetNetMode() != NM_DedicatedServer;
 
 	// Always advance pending thunder countdowns so headless and unit-test worlds can verify dispatch timing.
+	TArray<FJWeatherPendingThunder> ReadyThunderEvents;
 	for (int32 Index = PendingThunderEvents.Num() - 1; Index >= 0; --Index)
 	{
 		FJWeatherPendingThunder& Event = PendingThunderEvents[Index];
 		Event.TimeRemainingSeconds -= SafeDeltaTime;
 		if (Event.TimeRemainingSeconds <= 0.0f)
 		{
-			const FJWeatherPendingThunder ReadyEvent = Event;
+			ReadyThunderEvents.Add(Event);
 			PendingThunderEvents.RemoveAt(Index);
-
-			if (bShouldPlayAudio)
-			{
-				PlayThunderEvent(World, ReadyEvent, AudioFrag, AmbientVolumeMultiplier);
-			}
 		}
 	}
 
@@ -155,9 +154,22 @@ void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState
 	const TSoftObjectPtr<USoundBase> WindSoundRef = (AudioFrag && !AudioFrag->WindLoopSound.IsNull())
 		? AudioFrag->WindLoopSound
 		: DefaultWindSound;
+	const TSoftObjectPtr<USoundBase> ThunderSoundRef = (AudioFrag && !AudioFrag->ThunderSound.IsNull())
+		? AudioFrag->ThunderSound
+		: DefaultThunderSound;
 
-	const float RainVolume = FMath::Clamp(RainIntensity * AmbientVolumeMultiplier, 0.0f, 4.0f);
-	const bool bShouldPlayRain = RainIntensity > ActivationThreshold && AmbientVolumeMultiplier > KINDA_SMALL_NUMBER;
+	const bool bIsUnifiedAmbience = !RainSoundRef.IsNull()
+		&& RainSoundRef.ToSoftObjectPath() == JWeatherAudioParams::DefaultUnifiedAmbiencePath;
+
+	const float RainVolume = bIsUnifiedAmbience
+		? FMath::Clamp(AmbientVolumeMultiplier, 0.0f, 4.0f)
+		: FMath::Clamp(RainIntensity * AmbientVolumeMultiplier, 0.0f, 4.0f);
+	const bool bHasActiveWeatherForAmbience = (RainIntensity > ActivationThreshold)
+		|| (WindSpeed > 2.0f)
+		|| (PendingThunderEvents.Num() > 0)
+		|| (ReadyThunderEvents.Num() > 0);
+	const bool bShouldPlayRain = AmbientVolumeMultiplier > KINDA_SMALL_NUMBER
+		&& (bIsUnifiedAmbience ? bHasActiveWeatherForAmbience : (RainIntensity > ActivationThreshold));
 
 	const float NormalizedWind = FMath::Clamp(WindSpeed / 20.0f, 0.0f, 1.0f);
 	const float WindVolume = FMath::Clamp(NormalizedWind * (1.0f + WindGust * 0.25f) * AmbientVolumeMultiplier, 0.0f, 4.0f);
@@ -188,6 +200,20 @@ void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState
 		WindSpeed,
 		WindGust,
 		AmbientVolumeMultiplier);
+
+	for (const FJWeatherPendingThunder& ReadyEvent : ReadyThunderEvents)
+	{
+		if (!ThunderSoundRef.IsNull())
+		{
+			PlayThunderEvent(World, ReadyEvent, AudioFrag, AmbientVolumeMultiplier);
+		}
+		else if (bIsUnifiedAmbience && IsValid(RainAudioComponent) && RainAudioComponent->IsPlaying())
+		{
+			RainAudioComponent->SetFloatParameter(JWeatherAudioParams::ThunderDistance, ReadyEvent.DistanceCm);
+			RainAudioComponent->SetFloatParameter(JWeatherAudioParams::ThunderIntensity, ReadyEvent.Intensity);
+			RainAudioComponent->SetTriggerParameter(JWeatherAudioParams::ThunderTrigger);
+		}
+	}
 }
 
 void UJWeatherAudioModule::UpdateLoopAudioComponent(

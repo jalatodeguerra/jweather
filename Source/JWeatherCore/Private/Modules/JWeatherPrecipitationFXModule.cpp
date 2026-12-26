@@ -21,6 +21,15 @@
 UJWeatherPrecipitationFXModule::UJWeatherPrecipitationFXModule()
 {
 	ExecutionPriority = 40;
+	EmitterHeightOffsetCm = 350.0f;
+	DefaultRainSystem = TSoftObjectPtr<UNiagaraSystem>(
+		FSoftObjectPath(TEXT("/JWeather/FX/NS_JWeather_Rain.NS_JWeather_Rain")));
+	DefaultSnowSystem = TSoftObjectPtr<UNiagaraSystem>(
+		FSoftObjectPath(TEXT("/JWeather/FX/NS_JWeather_Snow.NS_JWeather_Snow")));
+	DefaultDustSystem = TSoftObjectPtr<UNiagaraSystem>(
+		FSoftObjectPath(TEXT("/JWeather/FX/NS_JWeather_Dust.NS_JWeather_Dust")));
+	LightningStrikeSystem = TSoftObjectPtr<UNiagaraSystem>(
+		FSoftObjectPath(TEXT("/JWeather/FX/NS_JWeather_Lightning.NS_JWeather_Lightning")));
 	LightningRng.Initialize(LightningRandomSeed);
 }
 

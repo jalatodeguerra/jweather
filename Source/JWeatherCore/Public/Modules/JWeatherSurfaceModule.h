@@ -35,12 +35,27 @@ namespace FJWeatherMPCParams
 	static const FName JW_TemperatureCelsius(TEXT("JW_TemperatureCelsius"));
 	static const FName JW_ShelterFactor(TEXT("JW_ShelterFactor"));
 	static const FName JW_LightningFlash(TEXT("JW_LightningFlash"));
+	static const FName JW_StylizedBlend(TEXT("JW_StylizedBlend"));
+	static const FName JW_HorizonExponent(TEXT("JW_HorizonExponent"));
+	static const FName JW_SunDiscSize(TEXT("JW_SunDiscSize"));
+	static const FName JW_SunDiscSharpness(TEXT("JW_SunDiscSharpness"));
+	static const FName JW_CelShadingBands(TEXT("JW_CelShadingBands"));
+	static const FName JW_CloudEdgeCrispness(TEXT("JW_CloudEdgeCrispness"));
+	static const FName JW_RimLightStrength(TEXT("JW_RimLightStrength"));
+	static const FName JW_StarfieldIntensity(TEXT("JW_StarfieldIntensity"));
 
 	// Vectors
 	static const FName JW_WindDirection(TEXT("JW_WindDirection"));
 	static const FName JW_CloudTint(TEXT("JW_CloudTint"));
 	static const FName JW_AtmosphereTint(TEXT("JW_AtmosphereTint"));
 	static const FName JW_LightningColor(TEXT("JW_LightningColor"));
+	static const FName JW_ZenithColor(TEXT("JW_ZenithColor"));
+	static const FName JW_HorizonColor(TEXT("JW_HorizonColor"));
+	static const FName JW_NadirColor(TEXT("JW_NadirColor"));
+	static const FName JW_SunDiscColor(TEXT("JW_SunDiscColor"));
+	static const FName JW_CloudLitColor(TEXT("JW_CloudLitColor"));
+	static const FName JW_CloudShadowColor(TEXT("JW_CloudShadowColor"));
+	static const FName JW_SunDirection(TEXT("JW_SunDirection"));
 }
 
 /**

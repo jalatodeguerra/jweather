@@ -157,3 +157,24 @@ void FJWeatherLightningFragment::BlendWith(const FJWeatherFragment& Other, float
 		bTriggerGameplayEvents = Target.bTriggerGameplayEvents;
 	}
 }
+
+void FJWeatherStylizedFragment::BlendWith(const FJWeatherFragment& Other, float Alpha)
+{
+	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const FJWeatherStylizedFragment& Target = static_cast<const FJWeatherStylizedFragment&>(Other);
+
+	StylizedBlend = FMath::Lerp(StylizedBlend, Target.StylizedBlend, ClampedAlpha);
+	ZenithColor = FMath::Lerp(ZenithColor, Target.ZenithColor, ClampedAlpha);
+	HorizonColor = FMath::Lerp(HorizonColor, Target.HorizonColor, ClampedAlpha);
+	NadirColor = FMath::Lerp(NadirColor, Target.NadirColor, ClampedAlpha);
+	HorizonExponent = FMath::Lerp(HorizonExponent, Target.HorizonExponent, ClampedAlpha);
+	SunDiscSize = FMath::Lerp(SunDiscSize, Target.SunDiscSize, ClampedAlpha);
+	SunDiscSharpness = FMath::Lerp(SunDiscSharpness, Target.SunDiscSharpness, ClampedAlpha);
+	SunDiscColor = FMath::Lerp(SunDiscColor, Target.SunDiscColor, ClampedAlpha);
+	CelShadingBands = FMath::Lerp(CelShadingBands, Target.CelShadingBands, ClampedAlpha);
+	CloudLitColor = FMath::Lerp(CloudLitColor, Target.CloudLitColor, ClampedAlpha);
+	CloudShadowColor = FMath::Lerp(CloudShadowColor, Target.CloudShadowColor, ClampedAlpha);
+	CloudEdgeCrispness = FMath::Lerp(CloudEdgeCrispness, Target.CloudEdgeCrispness, ClampedAlpha);
+	RimLightStrength = FMath::Lerp(RimLightStrength, Target.RimLightStrength, ClampedAlpha);
+	StarfieldIntensity = FMath::Lerp(StarfieldIntensity, Target.StarfieldIntensity, ClampedAlpha);
+}

@@ -7,6 +7,7 @@
 #include "Drivers/JWeatherDriver.h"
 #include "Engine/DataAsset.h"
 #include "Math/RandomStream.h"
+#include "Time/JWeatherCalendarTypes.h"
 #include "UObject/ObjectPtr.h"
 #include "JWeatherTransitionGraphDriver.generated.h"
 
@@ -33,6 +34,10 @@ struct JWEATHERCORE_API FJWeatherTransitionEdge
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Driver|Graph", meta = (ClampMin = "0.0"))
 	float MaxTransitionDuration = 25.0f;
+
+	/** Optional per-season multipliers applied to Weight when seasonal bias is enabled (defaults to 1.0). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Driver|Graph")
+	TMap<EJWeatherSeason, float> SeasonalWeightMultipliers;
 };
 
 /**
@@ -89,6 +94,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Driver|Graph")
 	int32 RandomSeed = 1337;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Driver|Graph")
+	bool bApplySeasonalBias = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Driver|Graph")
+	EJWeatherSeason FallbackSeason = EJWeatherSeason::Spring;
+
 	virtual void InitializeDriver_Implementation(UJWeatherWorldSubsystem* InSubsystem) override;
 	virtual void TickDriver_Implementation(float DeltaTime) override;
 	virtual void EvaluateGlobalWeather_Implementation(FJWeatherState& OutState) override;
@@ -111,11 +122,25 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Driver|Graph")
 	float GetRemainingHoldTime() const;
 
+	/** Resolves the active season from the subsystem's AJWeatherDefaultSkyRig time provider, or FallbackSeason. */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Driver|Graph")
+	EJWeatherSeason ResolveActiveSeason() const;
+
+	/** Deterministically simulates upcoming transitions without mutating RandomStream or live driver state. */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Driver|Graph")
+	TArray<FJWeatherForecastEntry> GetWeatherForecast(int32 MaxEntries = 3) const;
+
 private:
 	void ResetFromGraph();
 	void ScheduleNextHold();
 	bool TryPickAndStartNextTransition();
 	void StartTransition(UJWeatherPreset* InTargetPreset, float Duration);
+	float GetEffectiveEdgeWeight(const FJWeatherTransitionEdge& Edge, EJWeatherSeason ActiveSeason) const;
+	const FJWeatherTransitionEdge* PickNextEdge(
+		const FJWeatherTransitionNode* Node,
+		EJWeatherSeason ActiveSeason,
+		FRandomStream& InOutStream,
+		float& OutDuration) const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UJWeatherPreset> CurrentPreset;

@@ -7,18 +7,29 @@
 #include "Components/SceneComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/VolumetricCloudComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/PackageName.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
+#include "UObject/ConstructorHelpers.h"
 
 namespace JWeatherSkyRigConstants
 {
 	static constexpr float HoursPerDay = 24.0f;
+	static constexpr int32 DaysPerYear = 365;
 	static constexpr float SecondsPerMinute = 60.0f;
 	static constexpr float DegreesPerHour = 15.0f;
 	static constexpr float SolarNoonHours = 12.0f;
 	static constexpr float TwilightStartDegrees = -5.0f;
 	static constexpr float TwilightEndDegrees = 5.0f;
+	static constexpr float NightStartElevationDegrees = 5.0f;
+	static constexpr float NightFullElevationDegrees = -8.0f;
+	static constexpr float SynodicMonthDays = 29.53f;
+	static constexpr float MoonDiscMinElevationDegrees = -4.0f;
+	static constexpr float MoonDiscMinPhase = 0.03f;
 }
 
 AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
@@ -46,6 +57,7 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 	MoonLightComponent->bCastShadowsOnClouds = false;
 	MoonLightComponent->CloudScatteredLuminanceScale = FLinearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	MoonLightComponent->Intensity = BaseMoonIntensity;
+	MoonLightComponent->LightColor = MoonLightColor.ToFColor(true);
 
 	SkyAtmosphereComponent = CreateDefaultSubobject<USkyAtmosphereComponent>(TEXT("SkyAtmosphereComponent"));
 	SkyAtmosphereComponent->SetupAttachment(SceneRoot);
@@ -61,8 +73,29 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 	VolumetricCloudComponent = CreateDefaultSubobject<UVolumetricCloudComponent>(TEXT("VolumetricCloudComponent"));
 	VolumetricCloudComponent->SetupAttachment(SceneRoot);
 
+	MoonDiscComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("MoonDiscComponent"));
+	MoonDiscComponent->SetupAttachment(SceneRoot);
+	MoonDiscComponent->SetMobility(EComponentMobility::Movable);
+	MoonDiscComponent->SetCastShadow(false);
+	MoonDiscComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	MoonDiscComponent->bVisibleInRayTracing = false;
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMeshFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (SphereMeshFinder.Succeeded())
+	{
+		MoonDiscComponent->SetStaticMesh(SphereMeshFinder.Object);
+	}
+
+	MoonDiscMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/JWeather/Materials/M_JWeather_MoonDisc.M_JWeather_MoonDisc")));
+
+	SeasonalTemperatureOffsets.Add(EJWeatherSeason::Spring, 0.0f);
+	SeasonalTemperatureOffsets.Add(EJWeatherSeason::Summer, 8.0f);
+	SeasonalTemperatureOffsets.Add(EJWeatherSeason::Autumn, -2.0f);
+	SeasonalTemperatureOffsets.Add(EJWeatherSeason::Winter, -12.0f);
+
 	// Initialize relative rotations so direction queries are accurate immediately after construction.
-	const FVector InitialSunDir = ComputeSolarDirection(TimeOfDayHours, LatitudeDegrees, SolarAzimuthOffsetDegrees);
+	const FVector InitialSunDir = ComputeSolarDirection(
+		TimeOfDayHours, LatitudeDegrees, SolarAzimuthOffsetDegrees, GetSolarDeclinationDegrees());
 	SunLightComponent->SetRelativeRotation((-InitialSunDir).Rotation());
 	MoonLightComponent->SetRelativeRotation(InitialSunDir.Rotation());
 }
@@ -89,22 +122,41 @@ float AJWeatherDefaultSkyRig::ComputeTwilightFade(float ElevationDegrees)
 		ElevationDegrees);
 }
 
+float AJWeatherDefaultSkyRig::ComputeNightFactor(float SunElevationDegrees)
+{
+	// UE's FMath::SmoothStep requires A < B, so invert the ascending range [-8, +5].
+	return 1.0f - FMath::SmoothStep(
+		JWeatherSkyRigConstants::NightFullElevationDegrees,
+		JWeatherSkyRigConstants::NightStartElevationDegrees,
+		SunElevationDegrees);
+}
+
 FVector AJWeatherDefaultSkyRig::ComputeSolarDirection(float TimeHours, float LatitudeDeg, float AzimuthOffsetDeg)
+{
+	return ComputeSolarDirection(TimeHours, LatitudeDeg, AzimuthOffsetDeg, 0.0f);
+}
+
+FVector AJWeatherDefaultSkyRig::ComputeSolarDirection(float TimeHours, float LatitudeDeg, float AzimuthOffsetDeg, float DeclinationDeg)
 {
 	const float WrappedHours = WrapTimeOfDayHours(TimeHours);
 	const float HourAngleRad = FMath::DegreesToRadians((WrappedHours - JWeatherSkyRigConstants::SolarNoonHours) * JWeatherSkyRigConstants::DegreesPerHour);
 	const float LatitudeRad = FMath::DegreesToRadians(FMath::Clamp(LatitudeDeg, -90.0f, 90.0f));
+	const float DeclinationRad = FMath::DegreesToRadians(FMath::Clamp(DeclinationDeg, -90.0f, 90.0f));
 
 	const float CosH = FMath::Cos(HourAngleRad);
 	const float SinH = FMath::Sin(HourAngleRad);
 	const float CosLat = FMath::Cos(LatitudeRad);
 	const float SinLat = FMath::Sin(LatitudeRad);
+	const float CosDec = FMath::Cos(DeclinationRad);
+	const float SinDec = FMath::Sin(DeclinationRad);
 
-	// Equinox solar arc: sunrise at 6:00 (0 deg), solar noon at 12:00 (90 - |Latitude|), sunset at 18:00 (0 deg).
+	// Spherical astronomy solar vector:
+	//   sin(alt) = sin(lat)*sin(dec) + cos(lat)*cos(dec)*cos(H)
+	// Reduces identically to the equinox formula when dec == 0.
 	const FVector LocalSunDir(
-		-SinH,
-		SinLat * CosH,
-		CosLat * CosH);
+		-CosDec * SinH,
+		SinLat * CosDec * CosH - CosLat * SinDec,
+		CosLat * CosDec * CosH + SinLat * SinDec);
 
 	return LocalSunDir.RotateAngleAxis(AzimuthOffsetDeg, FVector::UpVector).GetSafeNormal();
 }
@@ -115,15 +167,82 @@ void AJWeatherDefaultSkyRig::SetTimeOfDayHours(float NewTimeHours)
 	UpdateCelestialTransforms();
 }
 
+void AJWeatherDefaultSkyRig::SetDayOfYear(int32 NewDayOfYear)
+{
+	DayOfYear = ((NewDayOfYear - 1) % JWeatherSkyRigConstants::DaysPerYear + JWeatherSkyRigConstants::DaysPerYear)
+		% JWeatherSkyRigConstants::DaysPerYear + 1;
+	UpdateCelestialTransforms();
+}
+
+FJWeatherCalendarDate AJWeatherDefaultSkyRig::GetCalendarDate() const
+{
+	FJWeatherCalendarDate Date;
+	Date.Year = FMath::Max(1, Year);
+	Date.DayOfYear = FMath::Clamp(DayOfYear, 1, JWeatherSkyRigConstants::DaysPerYear);
+	Date.TimeOfDayHours = WrapTimeOfDayHours(TimeOfDayHours);
+	return Date;
+}
+
+EJWeatherSeason AJWeatherDefaultSkyRig::GetCurrentSeason() const
+{
+	return GetCalendarDate().GetSeason(LatitudeDegrees < 0.0f);
+}
+
+float AJWeatherDefaultSkyRig::GetSolarDeclinationDegrees() const
+{
+	if (!bEnableSeasonalDeclination)
+	{
+		return 0.0f;
+	}
+	return GetCalendarDate().GetSolarDeclinationDegrees();
+}
+
+float AJWeatherDefaultSkyRig::GetSeasonalTemperatureOffset() const
+{
+	if (const float* FoundOffset = SeasonalTemperatureOffsets.Find(GetCurrentSeason()))
+	{
+		return *FoundOffset;
+	}
+	return 0.0f;
+}
+
+void AJWeatherDefaultSkyRig::SetMoonPhase(float NewPhase)
+{
+	MoonPhase = FMath::Clamp(NewPhase, 0.0f, 1.0f);
+	bAutoLunarPhaseFromCalendar = false;
+	UpdateCelestialTransforms();
+}
+
+float AJWeatherDefaultSkyRig::GetEffectiveMoonPhase() const
+{
+	if (!bAutoLunarPhaseFromCalendar)
+	{
+		return FMath::Clamp(MoonPhase, 0.0f, 1.0f);
+	}
+
+	const float CycleDay = FMath::Fmod(
+		FMath::Max(0.0f, static_cast<float>(DayOfYear)),
+		JWeatherSkyRigConstants::SynodicMonthDays);
+	const float ComputedPhase = 0.5f * (1.0f - FMath::Cos(2.0f * PI * CycleDay / JWeatherSkyRigConstants::SynodicMonthDays));
+	return FMath::Clamp(ComputedPhase, 0.0f, 1.0f);
+}
+
+float AJWeatherDefaultSkyRig::GetNightFactor() const
+{
+	return ComputeNightFactor(GetSunElevationDegrees_Implementation());
+}
+
 void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
 {
-	const FVector SunDir = ComputeSolarDirection(TimeOfDayHours, LatitudeDegrees, SolarAzimuthOffsetDegrees);
+	const FVector SunDir = ComputeSolarDirection(
+		TimeOfDayHours, LatitudeDegrees, SolarAzimuthOffsetDegrees, GetSolarDeclinationDegrees());
 	const FVector MoonDir = -SunDir;
 	const float SunElevationDegrees = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(static_cast<float>(SunDir.Z), -1.0f, 1.0f)));
 	const float MoonElevationDegrees = -SunElevationDegrees;
 
 	const float SunFade = ComputeTwilightFade(SunElevationDegrees);
 	const float MoonFade = ComputeTwilightFade(MoonElevationDegrees);
+	const float EffectivePhase = GetEffectiveMoonPhase();
 
 	if (SunLightComponent)
 	{
@@ -140,12 +259,33 @@ void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
 	if (MoonLightComponent)
 	{
 		MoonLightComponent->SetWorldRotation((-MoonDir).Rotation());
-		MoonLightComponent->SetIntensity(FMath::Max(0.0f, BaseMoonIntensity) * MoonFade);
+		const float PhaseIntensityScale = 0.15f + 0.85f * EffectivePhase;
+		MoonLightComponent->SetIntensity(FMath::Max(0.0f, BaseMoonIntensity) * MoonFade * PhaseIntensityScale);
+		MoonLightComponent->SetLightColor(MoonLightColor, true);
 
 		const bool bMoonVisible = MoonElevationDegrees > JWeatherSkyRigConstants::TwilightStartDegrees;
 		if (MoonLightComponent->GetVisibleFlag() != bMoonVisible)
 		{
 			MoonLightComponent->SetVisibility(bMoonVisible);
+		}
+	}
+
+	if (MoonDiscComponent)
+	{
+		ApplyMoonDiscMaterialIfNeeded();
+
+		const float SafeDistance = FMath::Max(0.0f, MoonDiscDistanceCm);
+		const float SafeScale = FMath::Max(0.0f, MoonDiscScale);
+		MoonDiscComponent->SetWorldLocation(GetActorLocation() + MoonDir * SafeDistance);
+		MoonDiscComponent->SetWorldRotation((-MoonDir).Rotation());
+		MoonDiscComponent->SetWorldScale3D(FVector(SafeScale));
+
+		const bool bShowDisc = bShowMoonDiscMesh
+			&& MoonElevationDegrees > JWeatherSkyRigConstants::MoonDiscMinElevationDegrees
+			&& EffectivePhase > JWeatherSkyRigConstants::MoonDiscMinPhase;
+		if (MoonDiscComponent->GetVisibleFlag() != bShowDisc)
+		{
+			MoonDiscComponent->SetVisibility(bShowDisc);
 		}
 	}
 }
@@ -165,7 +305,8 @@ FVector AJWeatherDefaultSkyRig::GetSunDirection_Implementation() const
 			return (-Forward).GetSafeNormal();
 		}
 	}
-	return ComputeSolarDirection(TimeOfDayHours, LatitudeDegrees, SolarAzimuthOffsetDegrees);
+	return ComputeSolarDirection(
+		TimeOfDayHours, LatitudeDegrees, SolarAzimuthOffsetDegrees, GetSolarDeclinationDegrees());
 }
 
 FVector AJWeatherDefaultSkyRig::GetMoonDirection_Implementation() const
@@ -242,8 +383,43 @@ void AJWeatherDefaultSkyRig::Tick(float DeltaTime)
 
 	const float DayLengthSeconds = DayLengthMinutes * JWeatherSkyRigConstants::SecondsPerMinute;
 	const float HoursDelta = (FMath::Max(DeltaTime, 0.0f) / DayLengthSeconds) * JWeatherSkyRigConstants::HoursPerDay;
-	TimeOfDayHours = WrapTimeOfDayHours(TimeOfDayHours + HoursDelta);
+	FJWeatherCalendarDate Date = GetCalendarDate();
+	Date.AdvanceHours(HoursDelta);
+	Year = Date.Year;
+	DayOfYear = Date.DayOfYear;
+	TimeOfDayHours = Date.TimeOfDayHours;
 	UpdateCelestialTransforms();
+}
+
+void AJWeatherDefaultSkyRig::ApplyMoonDiscMaterialIfNeeded()
+{
+	if (!MoonDiscComponent || HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+	{
+		return;
+	}
+
+	const FSoftObjectPath DesiredPath = MoonDiscMaterial.ToSoftObjectPath();
+	if (DesiredPath == CachedMoonDiscMaterialPath)
+	{
+		return;
+	}
+
+	CachedMoonDiscMaterialPath = DesiredPath;
+	if (DesiredPath.IsNull())
+	{
+		return;
+	}
+
+	UMaterialInterface* ResolvedMat = MoonDiscMaterial.Get();
+	if (!ResolvedMat && FPackageName::DoesPackageExist(DesiredPath.GetLongPackageName()))
+	{
+		ResolvedMat = MoonDiscMaterial.LoadSynchronous();
+	}
+
+	if (ResolvedMat)
+	{
+		MoonDiscComponent->SetMaterial(0, ResolvedMat);
+	}
 }
 
 void AJWeatherDefaultSkyRig::RegisterWithWeatherSubsystem()

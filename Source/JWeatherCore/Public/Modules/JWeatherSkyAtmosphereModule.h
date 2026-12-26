@@ -43,7 +43,7 @@ public:
 	float BaseSunIntensityFallback = 10.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky", meta = (ClampMin = "0.0"))
-	float BaseMoonIntensityFallback = 0.35f;
+	float BaseMoonIntensityFallback = 1.2f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Sky", meta = (ClampMin = "0.0"))
 	float BaseSkyLightIntensityFallback = 1.0f;
@@ -129,7 +129,7 @@ private:
 	FLinearColor CachedBaseRayleighScattering = FLinearColor(0.175287f, 0.409607f, 1.0f, 1.0f);
 	float CachedBaseMieScatteringScale = 0.003996f;
 	float CachedBaseSunIntensity = 10.0f;
-	float CachedBaseMoonIntensity = 0.35f;
+	float CachedBaseMoonIntensity = 1.2f;
 	float CachedBaseSkyLightIntensity = 1.0f;
 
 	float PendingLightningFlashBoost = 0.0f;

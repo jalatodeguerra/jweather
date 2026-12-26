@@ -3,6 +3,7 @@
 #include "JWeatherEditorModule.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "CoreGlobals.h"
 #include "Data/JWeatherFragment.h"
 #include "Data/JWeatherPreset.h"
 #include "Data/JWeatherState.h"
@@ -11,18 +12,35 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Commands/UIAction.h"
+#include "Framework/Docking/TabManager.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "JWeatherLog.h"
+#include "LevelEditor.h"
 #include "LevelEditorViewport.h"
+#include "SJWeatherEditorPreviewPanel.h"
 #include "Spatial/JWeatherStormCell.h"
+#include "Styling/AppStyle.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
+#include "Textures/SlateIcon.h"
 #include "Time/JWeatherDefaultSkyRig.h"
 #include "Time/JWeatherTimeProvider.h"
+#include "ToolMenu.h"
+#include "ToolMenuDelegates.h"
+#include "ToolMenuEntry.h"
+#include "ToolMenuSection.h"
+#include "ToolMenus.h"
 #include "UObject/Script.h"
+#include "Widgets/Docking/SDockTab.h"
+#include "WorkspaceMenuStructure.h"
+#include "WorkspaceMenuStructureModule.h"
 
 #define LOCTEXT_NAMESPACE "FJWeatherEditorModule"
+
+const FName FJWeatherEditorModule::PreviewTabName(TEXT("JWeatherPreviewTab"));
 
 namespace JWeatherEditorConsole
 {
@@ -424,12 +442,123 @@ namespace JWeatherEditorConsole
 void FJWeatherEditorModule::StartupModule()
 {
 	RegisterConsoleCommands();
+
+	if (!IsRunningCommandlet())
+	{
+		RegisterTabSpawner();
+
+		ToolMenusStartupHandle = UToolMenus::RegisterStartupCallback(
+			FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FJWeatherEditorModule::RegisterMenus));
+	}
 }
 
 void FJWeatherEditorModule::ShutdownModule()
 {
+	UnregisterMenus();
+	UnregisterTabSpawner();
+	ViewportOverlay.Shutdown();
 	SetDebugHUDEnabled(false);
 	UnregisterConsoleCommands();
+}
+
+void FJWeatherEditorModule::RegisterTabSpawner()
+{
+	if (bTabSpawnerRegistered || IsRunningCommandlet())
+	{
+		return;
+	}
+
+	FGlobalTabmanager::Get()->RegisterNomadTabSpawner(
+		PreviewTabName,
+		FOnSpawnTab::CreateRaw(this, &FJWeatherEditorModule::SpawnPreviewTab))
+		.SetDisplayName(LOCTEXT("PreviewTabDisplayName", "JWeather Preview"))
+		.SetTooltipText(LOCTEXT("PreviewTabTooltip", "Open the JWeather live authoring and preview dock."))
+		.SetGroup(WorkspaceMenu::GetMenuStructure().GetLevelEditorCategory())
+		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.VolumetricCloudComponent"));
+
+	bTabSpawnerRegistered = true;
+}
+
+void FJWeatherEditorModule::UnregisterTabSpawner()
+{
+	if (!bTabSpawnerRegistered)
+	{
+		return;
+	}
+
+	if (!IsRunningCommandlet() && FSlateApplication::IsInitialized())
+	{
+		FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(PreviewTabName);
+	}
+
+	bTabSpawnerRegistered = false;
+}
+
+void FJWeatherEditorModule::RegisterMenus()
+{
+	if (IsRunningCommandlet() || !UToolMenus::IsToolMenuUIEnabled())
+	{
+		return;
+	}
+
+	UToolMenus* ToolMenus = UToolMenus::Get();
+	if (!ToolMenus)
+	{
+		return;
+	}
+
+	FToolMenuOwnerScoped OwnerScoped(this);
+
+	UToolMenu* PlayToolBar = ToolMenus->ExtendMenu("LevelEditor.LevelEditorToolBar.PlayToolBar");
+	if (!PlayToolBar)
+	{
+		return;
+	}
+
+	FToolMenuSection& Section = PlayToolBar->FindOrAddSection("JWeather");
+	Section.AddEntry(FToolMenuEntry::InitToolBarButton(
+		"JWeatherPreviewButton",
+		FToolUIActionChoice(FExecuteAction::CreateLambda([]()
+		{
+			if (!IsRunningCommandlet() && FSlateApplication::IsInitialized())
+			{
+				FGlobalTabmanager::Get()->TryInvokeTab(FJWeatherEditorModule::PreviewTabName);
+			}
+		})),
+		LOCTEXT("ToolbarLabel", "JWeather"),
+		LOCTEXT("ToolbarTooltip", "Open the JWeather live authoring and preview panel."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.VolumetricCloudComponent")));
+}
+
+void FJWeatherEditorModule::UnregisterMenus()
+{
+	if (ToolMenusStartupHandle.IsValid())
+	{
+		UToolMenus::UnRegisterStartupCallback(ToolMenusStartupHandle);
+		ToolMenusStartupHandle.Reset();
+	}
+
+	if (!IsRunningCommandlet())
+	{
+		UToolMenus::UnregisterOwner(this);
+	}
+}
+
+TSharedRef<SDockTab> FJWeatherEditorModule::SpawnPreviewTab(const FSpawnTabArgs& Args)
+{
+	return SNew(SDockTab)
+		.TabRole(ETabRole::NomadTab)
+		[
+			SNew(SJWeatherEditorPreviewPanel)
+			.OnGetGizmosEnabled(FJWeatherGetBoolDelegate::CreateLambda([this]() -> bool
+			{
+				return ViewportOverlay.IsEnabled();
+			}))
+			.OnSetGizmosEnabled(FJWeatherSetBoolDelegate::CreateLambda([this](const bool bEnable)
+			{
+				ViewportOverlay.SetEnabled(bEnable);
+			}))
+		];
 }
 
 void FJWeatherEditorModule::RegisterConsoleCommands()
@@ -477,6 +606,18 @@ void FJWeatherEditorModule::RegisterConsoleCommands()
 		TEXT("Toggles the on-screen JWeather debug overlay. Usage: jweather.DebugHUD <0|1>"),
 		FConsoleCommandWithArgsDelegate::CreateRaw(this, &FJWeatherEditorModule::HandleDebugHUDCommand),
 		ECVF_Default));
+
+	RegisteredConsoleCommands.Add(ConsoleManager.RegisterConsoleCommand(
+		TEXT("jweather.ShowGizmos"),
+		TEXT("Toggles Editor viewport debug gizmos for storm cells, weather volumes, and exclusion volumes. Usage: jweather.ShowGizmos <0|1>"),
+		FConsoleCommandWithArgsDelegate::CreateRaw(this, &FJWeatherEditorModule::HandleShowGizmosCommand),
+		ECVF_Default));
+
+	RegisteredConsoleCommands.Add(ConsoleManager.RegisterConsoleCommand(
+		TEXT("jweather.OpenPreviewPanel"),
+		TEXT("Opens the JWeather Preview dockable Level Editor tab."),
+		FConsoleCommandDelegate::CreateRaw(this, &FJWeatherEditorModule::HandleOpenPreviewPanelCommand),
+		ECVF_Default));
 }
 
 void FJWeatherEditorModule::UnregisterConsoleCommands()
@@ -517,6 +658,44 @@ void FJWeatherEditorModule::HandleDebugHUDCommand(const TArray<FString>& Args)
 
 	SetDebugHUDEnabled(bEnable);
 	UE_LOG(LogJWeather, Log, TEXT("jweather.DebugHUD: %s."), bEnable ? TEXT("enabled") : TEXT("disabled"));
+}
+
+void FJWeatherEditorModule::HandleShowGizmosCommand(const TArray<FString>& Args)
+{
+	if (Args.Num() < 1)
+	{
+		UE_LOG(LogJWeather, Warning, TEXT("Usage: jweather.ShowGizmos <0|1>"));
+		return;
+	}
+
+	bool bEnable = false;
+	if (Args[0] == TEXT("1") || Args[0].Equals(TEXT("true"), ESearchCase::IgnoreCase))
+	{
+		bEnable = true;
+	}
+	else if (Args[0] == TEXT("0") || Args[0].Equals(TEXT("false"), ESearchCase::IgnoreCase))
+	{
+		bEnable = false;
+	}
+	else
+	{
+		UE_LOG(LogJWeather, Warning, TEXT("jweather.ShowGizmos: invalid argument '%s'. Expected 0 or 1."), *Args[0]);
+		return;
+	}
+
+	ViewportOverlay.SetEnabled(bEnable);
+	UE_LOG(LogJWeather, Log, TEXT("jweather.ShowGizmos: %s."), ViewportOverlay.IsEnabled() ? TEXT("enabled") : TEXT("disabled"));
+}
+
+void FJWeatherEditorModule::HandleOpenPreviewPanelCommand()
+{
+	if (IsRunningCommandlet() || !FSlateApplication::IsInitialized())
+	{
+		UE_LOG(LogJWeather, Warning, TEXT("jweather.OpenPreviewPanel: unavailable in commandlet or headless mode."));
+		return;
+	}
+
+	FGlobalTabmanager::Get()->TryInvokeTab(PreviewTabName);
 }
 
 void FJWeatherEditorModule::SetDebugHUDEnabled(const bool bEnable)

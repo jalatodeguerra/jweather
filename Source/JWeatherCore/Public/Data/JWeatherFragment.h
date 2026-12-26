@@ -266,3 +266,53 @@ struct JWEATHERCORE_API FJWeatherLightningFragment : public FJWeatherFragment
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 };
+
+USTRUCT(BlueprintType)
+struct JWEATHERCORE_API FJWeatherStylizedFragment : public FJWeatherFragment
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float StylizedBlend = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	FLinearColor ZenithColor = FLinearColor(0.05f, 0.22f, 0.72f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	FLinearColor HorizonColor = FLinearColor(0.48f, 0.84f, 1.0f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	FLinearColor NadirColor = FLinearColor(0.18f, 0.28f, 0.45f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.2", ClampMax = "12.0"))
+	float HorizonExponent = 2.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.005", ClampMax = "0.25"))
+	float SunDiscSize = 0.038f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "1.0", ClampMax = "200.0"))
+	float SunDiscSharpness = 60.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	FLinearColor SunDiscColor = FLinearColor(1.0f, 0.96f, 0.82f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "12.0"))
+	float CelShadingBands = 3.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	FLinearColor CloudLitColor = FLinearColor(1.0f, 0.99f, 0.95f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	FLinearColor CloudShadowColor = FLinearColor(0.32f, 0.44f, 0.72f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float CloudEdgeCrispness = 0.75f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float RimLightStrength = 0.85f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float StarfieldIntensity = 0.0f;
+
+	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
+};

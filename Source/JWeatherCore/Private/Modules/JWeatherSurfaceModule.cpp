@@ -9,6 +9,8 @@
 #include "Modules/JWeatherPrecipitationFXModule.h"
 #include "Subsystem/JWeatherSettings.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
+#include "Time/JWeatherTimeProvider.h"
+#include "UObject/Script.h"
 
 UJWeatherSurfaceModule::UJWeatherSurfaceModule()
 {
@@ -161,6 +163,42 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 	{
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_LightningColor, FLinearColor(0.85f, 0.92f, 1.0f, 1.0f));
 	}
+
+	// Stylized fragment (defaults to StylizedBlend = 0.0f when absent)
+	const FJWeatherStylizedFragment DefaultStylized;
+	const FJWeatherStylizedFragment* FoundStylized = ResolvedState.FindFragment<FJWeatherStylizedFragment>();
+	const FJWeatherStylizedFragment& Stylized = FoundStylized ? *FoundStylized : DefaultStylized;
+
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_StylizedBlend, Stylized.StylizedBlend);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_HorizonExponent, Stylized.HorizonExponent);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunDiscSize, Stylized.SunDiscSize);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunDiscSharpness, Stylized.SunDiscSharpness);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CelShadingBands, Stylized.CelShadingBands);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudEdgeCrispness, Stylized.CloudEdgeCrispness);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_RimLightStrength, Stylized.RimLightStrength);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_StarfieldIntensity, Stylized.StarfieldIntensity);
+
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_ZenithColor, Stylized.ZenithColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_HorizonColor, Stylized.HorizonColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_NadirColor, Stylized.NadirColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_SunDiscColor, Stylized.SunDiscColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudLitColor, Stylized.CloudLitColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudShadowColor, Stylized.CloudShadowColor);
+
+	FVector SunDirection(0.0, 0.5, 0.866);
+	if (UObject* TimeProvider = Subsystem->GetTimeProvider())
+	{
+		if (TimeProvider->GetClass()->ImplementsInterface(UJWeatherTimeProvider::StaticClass()))
+		{
+#if WITH_EDITOR
+			FEditorScriptExecutionGuard ScriptGuard;
+#endif
+			SunDirection = IJWeatherTimeProvider::Execute_GetSunDirection(TimeProvider);
+		}
+	}
+	MPCInstance->SetVectorParameterValue(
+		FJWeatherMPCParams::JW_SunDirection,
+		FLinearColor(static_cast<float>(SunDirection.X), static_cast<float>(SunDirection.Y), static_cast<float>(SunDirection.Z), 0.0f));
 
 	// Custom gameplay tag channels
 	if (bPushCustomTagChannelsToMPC)

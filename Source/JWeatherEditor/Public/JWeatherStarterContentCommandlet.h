@@ -9,17 +9,23 @@
 
 class UJWeatherPreset;
 class UJWeatherTransitionGraph;
+class UMaterial;
 class UMaterialFunction;
 class UMaterialParameterCollection;
 class UNiagaraParameterCollection;
 
 /**
  * Generates starter vertical slice assets for JWeather:
- * - MPC_JWeather (global Material Parameter Collection with all JW_* scalars/vectors)
+ * - MPC_JWeather (global Material Parameter Collection with all 28 JW_* scalars and 11 vectors)
  * - NPC_JWeather (Niagara Parameter Collection sourced from MPC_JWeather)
- * - MF_JWeatherSurface (starter Material Function for wetness darkening/roughness + snow blend)
- * - 6 starter UJWeatherPreset assets (Clear, Overcast, Rain, Thunderstorm, HeavySnow, Foggy)
+ * - MF_JWeatherSurface (wetness, puddles with animated ripples, snow top-projection, frost sheen)
+ * - MF_JWeatherFoliageWind (WorldPositionOffset sway + leaf flutter driven by wind MPC parameters)
+ * - M_JWeather_AnimeSky (stylized sky dome with gradient, crisp sun disc/halo, painterly clouds, starfield)
+ * - MF_JWeatherStylizedSurface (cel-banded wetness darkening and crisp step-edge snow accumulation)
+ * - 9 starter UJWeatherPreset assets (Clear, Overcast, Rain, Thunderstorm, HeavySnow, Foggy, AnimeClear, AnimeSunset, ToonStorm)
  * - DA_JWeather_DefaultTransitionGraph (weighted bidirectional transition graph)
+ * - GPU Niagara FX assets (NS_JWeather_Rain, NS_JWeather_Snow, NS_JWeather_Dust, NS_JWeather_Lightning)
+ * - Procedural MetaSound ambience source (MS_JWeather_Ambience)
  *
  * Usage:
  *   UnrealEditor-Cmd.exe <Project> -run=JWeatherStarterContent [-OutputMount=/JWeather]
@@ -40,6 +46,10 @@ private:
 	UMaterialParameterCollection* CreateMaterialParameterCollection(const FString& MountPath);
 	UNiagaraParameterCollection* CreateNiagaraParameterCollection(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UMaterialFunction* CreateSurfaceMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
+	UMaterialFunction* CreateFoliageWindMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
+	UMaterial* CreateAnimeSkyMaterial(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
+	UMaterial* CreateMoonDiscMaterial(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
+	UMaterialFunction* CreateStylizedSurfaceMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UJWeatherPreset* CreatePresetAsset(const FString& PackagePath, const FString& AssetName, TFunctionRef<void(UJWeatherPreset*)> ConfigureFn);
 	UJWeatherTransitionGraph* CreateDefaultTransitionGraph(
 		const FString& MountPath,
@@ -49,4 +59,8 @@ private:
 		UJWeatherPreset* ThunderstormPreset,
 		UJWeatherPreset* HeavySnowPreset,
 		UJWeatherPreset* FoggyPreset);
+
+	// Wave 2 hooks: extend starter content generation with Niagara FX and MetaSound assets.
+	bool GenerateStarterNiagaraSystems(const FString& MountPath, UNiagaraParameterCollection* SourceNPC);
+	bool GenerateStarterMetaSounds(const FString& MountPath);
 };

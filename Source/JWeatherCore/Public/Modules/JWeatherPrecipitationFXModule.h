@@ -44,7 +44,7 @@ public:
 	float ActivationThreshold = 0.01f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|FX")
-	float EmitterHeightOffsetCm = 600.0f;
+	float EmitterHeightOffsetCm = 350.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|FX", meta = (ClampMin = "0.0"))
 	float LightningFlashDecayRate = 4.5f;

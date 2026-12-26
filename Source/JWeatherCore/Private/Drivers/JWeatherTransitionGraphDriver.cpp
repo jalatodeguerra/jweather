@@ -3,9 +3,26 @@
 #include "Drivers/JWeatherTransitionGraphDriver.h"
 
 #include "Curves/CurveFloat.h"
+#include "Data/JWeatherFragment.h"
 #include "Data/JWeatherPreset.h"
 #include "JWeatherLog.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
+#include "Time/JWeatherDefaultSkyRig.h"
+
+namespace JWeatherGraphDriverHelpers
+{
+	static float SampleNodeHoldDuration(const FJWeatherTransitionNode* Node, FRandomStream& InOutStream)
+	{
+		if (!Node)
+		{
+			return 0.0f;
+		}
+
+		const float MinHold = FMath::Max(0.0f, Node->MinHoldDuration);
+		const float MaxHold = FMath::Max(MinHold, Node->MaxHoldDuration);
+		return InOutStream.FRandRange(MinHold, MaxHold);
+	}
+}
 
 const FJWeatherTransitionNode* UJWeatherTransitionGraph::FindNodeForPreset(const UJWeatherPreset* Preset) const
 {
@@ -82,6 +99,20 @@ void UJWeatherTransitionGraphDriver::TickDriver_Implementation(float DeltaTime)
 void UJWeatherTransitionGraphDriver::EvaluateGlobalWeather_Implementation(FJWeatherState& OutState)
 {
 	OutState = CurrentState;
+
+	if (bApplySeasonalBias)
+	{
+		if (const UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get())
+		{
+			if (const AJWeatherDefaultSkyRig* SkyRig = Cast<AJWeatherDefaultSkyRig>(Subsystem->GetTimeProvider()))
+			{
+				if (FJWeatherSurfaceFragment* Surface = OutState.FindFragmentMutable<FJWeatherSurfaceFragment>())
+				{
+					Surface->TemperatureCelsius += SkyRig->GetSeasonalTemperatureOffset();
+				}
+			}
+		}
+	}
 }
 
 void UJWeatherTransitionGraphDriver::SetTransitionGraph(UJWeatherTransitionGraph* InGraph, bool bResetState)
@@ -125,6 +156,86 @@ UJWeatherPreset* UJWeatherTransitionGraphDriver::GetTargetPreset() const
 float UJWeatherTransitionGraphDriver::GetRemainingHoldTime() const
 {
 	return RemainingHoldTime;
+}
+
+EJWeatherSeason UJWeatherTransitionGraphDriver::ResolveActiveSeason() const
+{
+	if (const UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get())
+	{
+		if (const AJWeatherDefaultSkyRig* SkyRig = Cast<AJWeatherDefaultSkyRig>(Subsystem->GetTimeProvider()))
+		{
+			return SkyRig->GetCurrentSeason();
+		}
+	}
+	return FallbackSeason;
+}
+
+TArray<FJWeatherForecastEntry> UJWeatherTransitionGraphDriver::GetWeatherForecast(int32 MaxEntries) const
+{
+	TArray<FJWeatherForecastEntry> Forecast;
+	if (MaxEntries <= 0 || !IsValid(TransitionGraph))
+	{
+		return Forecast;
+	}
+
+	Forecast.Reserve(MaxEntries);
+
+	FRandomStream SimStream = RandomStream;
+	const EJWeatherSeason ActiveSeason = ResolveActiveSeason();
+
+	UJWeatherPreset* SimPreset = CurrentPreset;
+	float SimOffset = 0.0f;
+
+	if (bIsTransitioning && IsValid(TargetPreset))
+	{
+		const float RemainingTrans = FMath::Max(0.0f, ActiveTransitionDuration - TransitionElapsed);
+		const FJWeatherTransitionNode* TargetNode = TransitionGraph->FindNodeForPreset(TargetPreset);
+		const float FirstHold = JWeatherGraphDriverHelpers::SampleNodeHoldDuration(TargetNode, SimStream);
+
+		FJWeatherForecastEntry Entry;
+		Entry.Preset = TargetPreset;
+		Entry.EstimatedStartOffsetSeconds = 0.0f;
+		Entry.EstimatedTransitionDurationSeconds = RemainingTrans;
+		Entry.EstimatedHoldDurationSeconds = FirstHold;
+		Forecast.Add(Entry);
+
+		SimPreset = TargetPreset;
+		SimOffset = RemainingTrans + FirstHold;
+	}
+	else if (IsValid(SimPreset))
+	{
+		SimOffset = FMath::Max(0.0f, RemainingHoldTime);
+	}
+	else
+	{
+		return Forecast;
+	}
+
+	while (Forecast.Num() < MaxEntries && IsValid(SimPreset))
+	{
+		const FJWeatherTransitionNode* Node = TransitionGraph->FindNodeForPreset(SimPreset);
+		float TransDuration = 0.0f;
+		const FJWeatherTransitionEdge* SelectedEdge = PickNextEdge(Node, ActiveSeason, SimStream, TransDuration);
+		if (!SelectedEdge || !IsValid(SelectedEdge->TargetPreset))
+		{
+			break;
+		}
+
+		const FJWeatherTransitionNode* TargetNode = TransitionGraph->FindNodeForPreset(SelectedEdge->TargetPreset);
+		const float HoldDuration = JWeatherGraphDriverHelpers::SampleNodeHoldDuration(TargetNode, SimStream);
+
+		FJWeatherForecastEntry Entry;
+		Entry.Preset = SelectedEdge->TargetPreset;
+		Entry.EstimatedStartOffsetSeconds = SimOffset;
+		Entry.EstimatedTransitionDurationSeconds = TransDuration;
+		Entry.EstimatedHoldDurationSeconds = HoldDuration;
+		Forecast.Add(Entry);
+
+		SimOffset += TransDuration + HoldDuration;
+		SimPreset = SelectedEdge->TargetPreset;
+	}
+
+	return Forecast;
 }
 
 void UJWeatherTransitionGraphDriver::ResetFromGraph()
@@ -188,55 +299,65 @@ void UJWeatherTransitionGraphDriver::ScheduleNextHold()
 		? TransitionGraph->FindNodeForPreset(CurrentPreset)
 		: nullptr;
 
-	if (!Node)
-	{
-		RemainingHoldTime = 0.0f;
-		return;
-	}
-
-	const float MinHold = FMath::Max(0.0f, Node->MinHoldDuration);
-	const float MaxHold = FMath::Max(MinHold, Node->MaxHoldDuration);
-	RemainingHoldTime = RandomStream.FRandRange(MinHold, MaxHold);
+	RemainingHoldTime = JWeatherGraphDriverHelpers::SampleNodeHoldDuration(Node, RandomStream);
 }
 
-bool UJWeatherTransitionGraphDriver::TryPickAndStartNextTransition()
+float UJWeatherTransitionGraphDriver::GetEffectiveEdgeWeight(const FJWeatherTransitionEdge& Edge, EJWeatherSeason ActiveSeason) const
 {
-	const FJWeatherTransitionNode* Node = IsValid(TransitionGraph)
-		? TransitionGraph->FindNodeForPreset(CurrentPreset)
-		: nullptr;
+	if (!IsValid(Edge.TargetPreset) || Edge.Weight <= 0.0f)
+	{
+		return 0.0f;
+	}
 
+	float Multiplier = 1.0f;
+	if (bApplySeasonalBias)
+	{
+		if (const float* FoundMultiplier = Edge.SeasonalWeightMultipliers.Find(ActiveSeason))
+		{
+			Multiplier = FMath::Max(0.0f, *FoundMultiplier);
+		}
+	}
+
+	return Edge.Weight * Multiplier;
+}
+
+const FJWeatherTransitionEdge* UJWeatherTransitionGraphDriver::PickNextEdge(
+	const FJWeatherTransitionNode* Node,
+	EJWeatherSeason ActiveSeason,
+	FRandomStream& InOutStream,
+	float& OutDuration) const
+{
+	OutDuration = 0.0f;
 	if (!Node || Node->OutgoingEdges.IsEmpty())
 	{
-		return false;
+		return nullptr;
 	}
 
 	float TotalWeight = 0.0f;
 	for (const FJWeatherTransitionEdge& Edge : Node->OutgoingEdges)
 	{
-		if (IsValid(Edge.TargetPreset) && Edge.Weight > 0.0f)
-		{
-			TotalWeight += Edge.Weight;
-		}
+		TotalWeight += GetEffectiveEdgeWeight(Edge, ActiveSeason);
 	}
 
 	if (TotalWeight <= 0.0f)
 	{
-		return false;
+		return nullptr;
 	}
 
-	const float Roll = RandomStream.FRandRange(0.0f, TotalWeight);
+	const float Roll = InOutStream.FRandRange(0.0f, TotalWeight);
 	float AccumulatedWeight = 0.0f;
 	const FJWeatherTransitionEdge* SelectedEdge = nullptr;
 
 	for (const FJWeatherTransitionEdge& Edge : Node->OutgoingEdges)
 	{
-		if (!IsValid(Edge.TargetPreset) || Edge.Weight <= 0.0f)
+		const float EffectiveWeight = GetEffectiveEdgeWeight(Edge, ActiveSeason);
+		if (EffectiveWeight <= 0.0f)
 		{
 			continue;
 		}
 
 		SelectedEdge = &Edge;
-		AccumulatedWeight += Edge.Weight;
+		AccumulatedWeight += EffectiveWeight;
 		if (AccumulatedWeight >= Roll)
 		{
 			break;
@@ -245,12 +366,27 @@ bool UJWeatherTransitionGraphDriver::TryPickAndStartNextTransition()
 
 	if (!SelectedEdge || !IsValid(SelectedEdge->TargetPreset))
 	{
-		return false;
+		return nullptr;
 	}
 
 	const float MinDuration = FMath::Max(0.0f, SelectedEdge->MinTransitionDuration);
 	const float MaxDuration = FMath::Max(MinDuration, SelectedEdge->MaxTransitionDuration);
-	const float Duration = RandomStream.FRandRange(MinDuration, MaxDuration);
+	OutDuration = InOutStream.FRandRange(MinDuration, MaxDuration);
+	return SelectedEdge;
+}
+
+bool UJWeatherTransitionGraphDriver::TryPickAndStartNextTransition()
+{
+	const FJWeatherTransitionNode* Node = IsValid(TransitionGraph)
+		? TransitionGraph->FindNodeForPreset(CurrentPreset)
+		: nullptr;
+
+	float Duration = 0.0f;
+	const FJWeatherTransitionEdge* SelectedEdge = PickNextEdge(Node, ResolveActiveSeason(), RandomStream, Duration);
+	if (!SelectedEdge || !IsValid(SelectedEdge->TargetPreset))
+	{
+		return false;
+	}
 
 	StartTransition(SelectedEdge->TargetPreset, Duration);
 	return true;

@@ -26,7 +26,16 @@ public class JWeatherEditor : ModuleRules
 				"SlateCore",
 				"GameplayTags",
 				"Niagara",
-				"AssetRegistry"
+				"NiagaraEditor",
+				"MetasoundEngine",
+				"MetasoundEditor",
+				"MetasoundFrontend",
+				"MetasoundGraphCore",
+				"AssetRegistry",
+				"ToolMenus",
+				"LevelEditor",
+				"WorkspaceMenuStructure",
+				"InputCore"
 			}
 		);
 	}

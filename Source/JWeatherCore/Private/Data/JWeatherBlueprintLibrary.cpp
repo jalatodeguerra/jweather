@@ -76,3 +76,8 @@ bool UJWeatherBlueprintLibrary::GetLightningFragment(const FJWeatherState& State
 {
 	return TryGetFragment(State, OutFragment);
 }
+
+bool UJWeatherBlueprintLibrary::GetStylizedFragment(const FJWeatherState& State, FJWeatherStylizedFragment& OutFragment)
+{
+	return TryGetFragment(State, OutFragment);
+}
