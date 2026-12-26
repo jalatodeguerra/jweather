@@ -46,6 +46,7 @@ void UJWeatherSkyAtmosphereModule::InitializeModule_Implementation(UJWeatherWorl
 
 	PendingLightningFlashBoost = 0.0f;
 	AccumulatedCloudWindDrift = 0.0f;
+	RetryDiscoveryCooldown = 0.0f;
 	CachedMPCAsset.Reset();
 	CachedMPCInstance.Reset();
 
@@ -60,6 +61,7 @@ void UJWeatherSkyAtmosphereModule::DeinitializeModule_Implementation()
 	CachedMPCInstance.Reset();
 	PendingLightningFlashBoost = 0.0f;
 	AccumulatedCloudWindDrift = 0.0f;
+	RetryDiscoveryCooldown = 0.0f;
 	bPendingRetryDiscovery = false;
 
 	Super::DeinitializeModule_Implementation();
@@ -106,6 +108,7 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 
 	ResetBindings();
 	bPendingRetryDiscovery = false;
+	RetryDiscoveryCooldown = 0.5f;
 
 	UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem();
 	if (!Subsystem)
@@ -324,7 +327,35 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 
 	UObject* TimeProvider = Subsystem->GetTimeProvider();
 	AJWeatherDefaultSkyRig* CurrentSkyRig = Cast<AJWeatherDefaultSkyRig>(TimeProvider);
-	if (CurrentSkyRig != BoundSkyRig.Get() || (bPendingRetryDiscovery && bAutoDiscoverSceneComponents))
+	bool bNeedsRefresh = (CurrentSkyRig != BoundSkyRig.Get());
+
+	if (!bNeedsRefresh && bDriveVolumetricCloudMID && CachedCloudComponent.IsValid())
+	{
+		UMaterialInterface* CurrentCloudMat = CachedCloudComponent->GetMaterial();
+		if (CurrentCloudMat != CloudMID && CurrentCloudMat != nullptr)
+		{
+			bNeedsRefresh = true;
+		}
+	}
+
+	if (!bNeedsRefresh && bAutoDiscoverSceneComponents)
+	{
+		if (bPendingRetryDiscovery)
+		{
+			bNeedsRefresh = true;
+		}
+		else if (!BoundSkyAtmosphere.IsValid() && !CachedCloudComponent.IsValid())
+		{
+			RetryDiscoveryCooldown -= FMath::Max(0.0f, DeltaTime);
+			if (RetryDiscoveryCooldown <= 0.0f)
+			{
+				RetryDiscoveryCooldown = 0.5f;
+				bNeedsRefresh = true;
+			}
+		}
+	}
+
+	if (bNeedsRefresh)
 	{
 		RefreshSceneBindings();
 		CurrentSkyRig = BoundSkyRig.Get();

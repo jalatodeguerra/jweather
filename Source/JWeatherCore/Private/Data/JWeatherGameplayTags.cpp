@@ -1,0 +1,17 @@
+// Copyright JWeather. All Rights Reserved.
+
+#include "Data/JWeatherGameplayTags.h"
+
+namespace JWeatherGameplayTags
+{
+	UE_DEFINE_GAMEPLAY_TAG(Preset_Clear, "JWeather.Preset.Clear");
+	UE_DEFINE_GAMEPLAY_TAG(Preset_Overcast, "JWeather.Preset.Overcast");
+	UE_DEFINE_GAMEPLAY_TAG(Preset_Rain, "JWeather.Preset.Rain");
+	UE_DEFINE_GAMEPLAY_TAG(Preset_Thunderstorm, "JWeather.Preset.Thunderstorm");
+	UE_DEFINE_GAMEPLAY_TAG(Preset_HeavySnow, "JWeather.Preset.HeavySnow");
+	UE_DEFINE_GAMEPLAY_TAG(Preset_Foggy, "JWeather.Preset.Foggy");
+
+	UE_DEFINE_GAMEPLAY_TAG(Precipitation_Rain, "JWeather.Precipitation.Rain");
+	UE_DEFINE_GAMEPLAY_TAG(Precipitation_Snow, "JWeather.Precipitation.Snow");
+	UE_DEFINE_GAMEPLAY_TAG(Precipitation_Dust, "JWeather.Precipitation.Dust");
+}

@@ -80,16 +80,16 @@ public:
 	FName LightningAnimParamName = TEXT("Storm_LightningAnim");
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float CoverageOutputMin = -0.85f;
+	float CoverageOutputMin = -0.75f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float CoverageOutputMax = 0.75f;
+	float CoverageOutputMax = 0.95f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float DensityOutputMin = 0.002f;
+	float DensityOutputMin = 0.004f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float DensityOutputMax = 0.022f;
+	float DensityOutputMax = 0.032f;
 
 	/** Binds to the registered AJWeatherDefaultSkyRig or discovers scene sky/fog/light components via actor iteration. */
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Sky")
@@ -134,5 +134,6 @@ private:
 
 	float PendingLightningFlashBoost = 0.0f;
 	float AccumulatedCloudWindDrift = 0.0f;
+	float RetryDiscoveryCooldown = 0.0f;
 	bool bPendingRetryDiscovery = false;
 };

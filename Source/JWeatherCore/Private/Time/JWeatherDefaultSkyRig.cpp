@@ -33,6 +33,7 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 	SunLightComponent->SetMobility(EComponentMobility::Movable);
 	SunLightComponent->bAtmosphereSunLight = true;
 	SunLightComponent->AtmosphereSunLightIndex = 0;
+	SunLightComponent->ForwardShadingPriority = 1;
 	SunLightComponent->bCastCloudShadows = true;
 	SunLightComponent->Intensity = BaseSunIntensity;
 
@@ -41,6 +42,7 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 	MoonLightComponent->SetMobility(EComponentMobility::Movable);
 	MoonLightComponent->bAtmosphereSunLight = true;
 	MoonLightComponent->AtmosphereSunLightIndex = 1;
+	MoonLightComponent->ForwardShadingPriority = 0;
 	MoonLightComponent->bCastShadowsOnClouds = false;
 	MoonLightComponent->CloudScatteredLuminanceScale = FLinearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	MoonLightComponent->Intensity = BaseMoonIntensity;
