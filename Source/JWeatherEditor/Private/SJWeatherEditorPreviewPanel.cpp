@@ -11,6 +11,7 @@
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
 #include "Engine/Engine.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -29,6 +30,8 @@
 #include "Time/JWeatherDefaultSkyRig.h"
 #include "Time/JWeatherTimeProvider.h"
 #include "UObject/Script.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/SoftObjectPtr.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SSpinBox.h"
@@ -73,15 +76,35 @@ namespace JWeatherPreviewPanelInternal
 	{
 		const TCHAR* Label;
 		EJWeatherCloudType CloudType;
+		float CumulusWeight;
+		float ToweringWeight;
+		float MackerelWeight;
+		float CirrusCoverage;
+		float StratusWeight;
 	};
 
 	static const FCloudTypeButtonDef CloudTypeButtons[] =
 	{
-		{ TEXT("Cumulus"),  EJWeatherCloudType::Cumulus },
-		{ TEXT("Tower"),    EJWeatherCloudType::ToweringCumulonimbus },
-		{ TEXT("Mackerel"), EJWeatherCloudType::AltocumulusMackerel },
-		{ TEXT("Cirrus"),   EJWeatherCloudType::CirrusWisps },
-		{ TEXT("Stratus"),  EJWeatherCloudType::StratusOvercast },
+		//                                                           Cumulus Towering Mackerel Cirrus Stratus
+		{ TEXT("Cumulus"),  EJWeatherCloudType::Cumulus,              1.00f,  0.00f,   0.10f,  0.20f,  0.00f },
+		{ TEXT("Tower"),    EJWeatherCloudType::ToweringCumulonimbus, 0.35f,  1.00f,   0.10f,  0.30f,  0.15f },
+		{ TEXT("Mackerel"), EJWeatherCloudType::AltocumulusMackerel,  0.15f,  0.00f,   1.00f,  0.35f,  0.00f },
+		{ TEXT("Cirrus"),   EJWeatherCloudType::CirrusWisps,          0.10f,  0.00f,   0.20f,  1.00f,  0.00f },
+		{ TEXT("Stratus"),  EJWeatherCloudType::StratusOvercast,      0.10f,  0.00f,   0.15f,  0.00f,  1.00f },
+	};
+
+	struct FSkyboxButtonDef
+	{
+		const TCHAR* Label;
+		const TCHAR* TexturePath; // nullptr = Off (Procedural)
+	};
+
+	static const FSkyboxButtonDef SkyboxButtons[] =
+	{
+		{ TEXT("Off (Procedural)"), nullptr },
+		{ TEXT("Anime Day"),        TEXT("/JWeather/Skyboxes/T_JWeather_Skybox_AnimeDay.T_JWeather_Skybox_AnimeDay") },
+		{ TEXT("Anime Sunset"),     TEXT("/JWeather/Skyboxes/T_JWeather_Skybox_AnimeSunset.T_JWeather_Skybox_AnimeSunset") },
+		{ TEXT("Starry Cosmos"),    TEXT("/JWeather/Skyboxes/T_JWeather_Skybox_StarryCosmos.T_JWeather_Skybox_StarryCosmos") },
 	};
 
 	static FText SeasonToText(const EJWeatherSeason Season)
@@ -211,14 +234,90 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 				}
 				return FSlateColor(FLinearColor::White);
 			})
-			.ToolTipText(FText::Format(LOCTEXT("CloudTypeButtonTip", "Set cloud type to {0} (FJWeatherCloudFragment::CloudType)."), FText::FromString(LabelStr)))
-			.OnClicked_Lambda([this, TargetCloudType, LabelStr]() -> FReply
+			.ToolTipText(FText::Format(LOCTEXT("CloudTypeButtonTip", "Set cloud type to {0} and apply matching multi-cloud layer weights (FJWeatherCloudFragment)."), FText::FromString(LabelStr)))
+			.OnClicked_Lambda([this, Def, LabelStr]() -> FReply
 			{
-				ApplyModifiedState([TargetCloudType](FJWeatherState& State)
+				ApplyModifiedState([Def](FJWeatherState& State)
 				{
-					State.FindOrAddFragment<FJWeatherCloudFragment>().CloudType = TargetCloudType;
+					FJWeatherCloudFragment& Cloud = State.FindOrAddFragment<FJWeatherCloudFragment>();
+					Cloud.CloudType = Def.CloudType;
+					Cloud.CumulusWeight = Def.CumulusWeight;
+					Cloud.ToweringWeight = Def.ToweringWeight;
+					Cloud.MackerelWeight = Def.MackerelWeight;
+					Cloud.CirrusCoverage = Def.CirrusCoverage;
+					Cloud.StratusWeight = Def.StratusWeight;
 				});
-				LastActionMessage = FText::Format(LOCTEXT("CloudTypeApplied", "Set cloud type to '{0}'."), FText::FromString(LabelStr));
+				LastActionMessage = FText::Format(LOCTEXT("CloudTypeApplied", "Set cloud type to '{0}' with layer weights."), FText::FromString(LabelStr));
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+				.Text(FText::FromString(LabelStr))
+			]
+		];
+	}
+
+	TSharedRef<SUniformGridPanel> SkyboxGrid = SNew(SUniformGridPanel)
+		.SlotPadding(FMargin(2.0f, 1.0f));
+	const int32 NumSkyboxButtons = UE_ARRAY_COUNT(JWeatherPreviewPanelInternal::SkyboxButtons);
+	for (int32 Index = 0; Index < NumSkyboxButtons; ++Index)
+	{
+		const JWeatherPreviewPanelInternal::FSkyboxButtonDef& Def = JWeatherPreviewPanelInternal::SkyboxButtons[Index];
+		const FString LabelStr(Def.Label);
+		const bool bIsOffButton = (Def.TexturePath == nullptr);
+		const FString TexturePathStr = bIsOffButton ? FString() : FString(Def.TexturePath);
+		const FSoftObjectPath TargetObjectPath = bIsOffButton ? FSoftObjectPath() : FSoftObjectPath(TexturePathStr);
+
+		SkyboxGrid->AddSlot(Index % 2, Index / 2)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ContentPadding(FMargin(4.0f, 2.0f))
+			.ButtonColorAndOpacity_Lambda([this, bIsOffButton, TargetObjectPath]() -> FSlateColor
+			{
+				if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+				{
+					const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>();
+					const float Blend = Stylized ? Stylized->SkyboxBlend : 0.0f;
+					if (bIsOffButton)
+					{
+						if (Blend <= KINDA_SMALL_NUMBER)
+						{
+							return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+						}
+					}
+					else if (Stylized && Blend > KINDA_SMALL_NUMBER && Stylized->OptionalSkyboxTexture.ToSoftObjectPath() == TargetObjectPath)
+					{
+						return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+					}
+				}
+				return FSlateColor(FLinearColor::White);
+			})
+			.ToolTipText(bIsOffButton
+				? LOCTEXT("SkyboxPresetOffTip", "Use procedural sky rendering (sets FJWeatherStylizedFragment::SkyboxBlend to 0.0).")
+				: FText::Format(LOCTEXT("SkyboxPresetTextureTip", "Assign skybox texture {0} and set SkyboxBlend to 1.0."), FText::FromString(TexturePathStr)))
+			.OnClicked_Lambda([this, bIsOffButton, TargetObjectPath, LabelStr]() -> FReply
+			{
+				if (bIsOffButton)
+				{
+					ApplyModifiedState([](FJWeatherState& State)
+					{
+						State.FindOrAddFragment<FJWeatherStylizedFragment>().SkyboxBlend = 0.0f;
+					});
+					LastActionMessage = LOCTEXT("SkyboxOffApplied", "Switched Optional Skybox to 'Off (Procedural)'.");
+				}
+				else
+				{
+					ApplyModifiedState([TargetObjectPath](FJWeatherState& State)
+					{
+						FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+						Stylized.OptionalSkyboxTexture = TSoftObjectPtr<UTexture2D>(TargetObjectPath);
+						Stylized.SkyboxBlend = 1.0f;
+					});
+					LastActionMessage = FText::Format(LOCTEXT("SkyboxPresetApplied", "Applied Optional Skybox '{0}'."), FText::FromString(LabelStr));
+				}
 				return FReply::Handled();
 			})
 			[
@@ -625,6 +724,227 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
+				.Padding(4.0f, 3.0f, 4.0f, 1.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.Text(LOCTEXT("SubSectionMultiCloudLayers", "Multi-Cloud Layers"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("CumulusWeight", "Cumulus Layer"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
+								{
+									return Cloud->CumulusWeight;
+								}
+							}
+							return 0.7f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherCloudFragment>().CumulusWeight = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("CumulusWeightTip", "Simultaneous cumulus cloud layer weight (FJWeatherCloudFragment::CumulusWeight)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("ToweringWeight", "Towering Cumulonimbus"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
+								{
+									return Cloud->ToweringWeight;
+								}
+							}
+							return 0.35f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherCloudFragment>().ToweringWeight = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("ToweringWeightTip", "Simultaneous towering cumulonimbus cloud layer weight (FJWeatherCloudFragment::ToweringWeight)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("MackerelWeight", "Mackerel / Altocumulus"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
+								{
+									return Cloud->MackerelWeight;
+								}
+							}
+							return 0.25f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherCloudFragment>().MackerelWeight = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("MackerelWeightTip", "Simultaneous mackerel / altocumulus cloud layer weight (FJWeatherCloudFragment::MackerelWeight)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("CirrusWisps", "Cirrus Wisps"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
+								{
+									return Cloud->CirrusCoverage;
+								}
+							}
+							return 0.2f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherCloudFragment>().CirrusCoverage = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("CirrusWispsTip", "High-altitude cirrus wisps coverage (FJWeatherCloudFragment::CirrusCoverage)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("StratusWeight", "Stratus Blanket"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
+								{
+									return Cloud->StratusWeight;
+								}
+							}
+							return 0.0f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherCloudFragment>().StratusWeight = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("StratusWeightTip", "Simultaneous stratus overcast blanket layer weight (FJWeatherCloudFragment::StratusWeight)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(4.0f, 3.0f, 4.0f, 1.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.Text(LOCTEXT("SubSectionHybridCloudMix", "Hybrid Cloud Mix"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("VolumetricCloudOpacity", "Real 3D Volumetric Clouds"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
+								{
+									return Cloud->VolumetricCloudOpacity;
+								}
+							}
+							return 1.0f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherCloudFragment>().VolumetricCloudOpacity = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("VolumetricCloudOpacityTip", "Opacity of real 3D volumetric clouds (FJWeatherCloudFragment::VolumetricCloudOpacity)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("PaintedCloudOpacity", "Painted Image Clouds"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
+								{
+									return Cloud->PaintedCloudOpacity;
+								}
+							}
+							return 0.45f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherCloudFragment>().PaintedCloudOpacity = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("PaintedCloudOpacityTip", "Opacity of painted 2D/image clouds on the sky dome (FJWeatherCloudFragment::PaintedCloudOpacity)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
 				[
 					BuildSliderRow(
 						LOCTEXT("CloudCoverage", "Cloud Coverage"),
@@ -709,35 +1029,6 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 							});
 						},
 						LOCTEXT("StorminessTip", "Cloud darkening/storm factor (FJWeatherCloudFragment::LightAttenuation -> StormClouds)."))
-				]
-				+ SVerticalBox::Slot()
-				.AutoHeight()
-				[
-					BuildSliderRow(
-						LOCTEXT("CirrusWisps", "Cirrus Wisps"),
-						0.0f,
-						1.0f,
-						0.01f,
-						2,
-						TAttribute<float>::CreateLambda([this]() -> float
-						{
-							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
-							{
-								if (const FJWeatherCloudFragment* Cloud = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherCloudFragment>())
-								{
-									return Cloud->CirrusCoverage;
-								}
-							}
-							return 0.2f;
-						}),
-						[this](const float NewVal)
-						{
-							ApplyModifiedState([NewVal](FJWeatherState& State)
-							{
-								State.FindOrAddFragment<FJWeatherCloudFragment>().CirrusCoverage = FMath::Clamp(NewVal, 0.0f, 1.0f);
-							});
-						},
-						LOCTEXT("CirrusWispsTip", "High-altitude cirrus wisps coverage (FJWeatherCloudFragment::CirrusCoverage)."))
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -1144,6 +1435,82 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 							});
 						},
 						LOCTEXT("MilkyWayIntensityTip", "Stylized night Milky Way intensity (FJWeatherStylizedFragment::MilkyWayIntensity)."))
+				]
+			]
+
+			// ---- Optional Skybox ----
+			+ SScrollBox::Slot()
+			.Padding(0.0f, 4.0f, 0.0f, 6.0f)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSectionHeader(LOCTEXT("SectionOptionalSkybox", "Optional Skybox"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f, 4.0f, 2.0f, 3.0f)
+				[
+					SkyboxGrid
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("SkyboxBlend", "Skybox Blend"),
+						0.0f,
+						1.0f,
+						0.01f,
+						2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>())
+								{
+									return Stylized->SkyboxBlend;
+								}
+							}
+							return 0.0f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherStylizedFragment>().SkyboxBlend = FMath::Clamp(NewVal, 0.0f, 1.0f);
+							});
+						},
+						LOCTEXT("SkyboxBlendTip", "Blend between procedural sky (0.0) and optional skybox texture (1.0) (FJWeatherStylizedFragment::SkyboxBlend)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("SkyboxRotation", "Skybox Rotation (deg)"),
+						0.0f,
+						360.0f,
+						1.0f,
+						0,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>())
+								{
+									return Stylized->SkyboxRotationDegrees;
+								}
+							}
+							return 0.0f;
+						}),
+						[this](const float NewVal)
+						{
+							ApplyModifiedState([NewVal](FJWeatherState& State)
+							{
+								State.FindOrAddFragment<FJWeatherStylizedFragment>().SkyboxRotationDegrees = FMath::Clamp(NewVal, 0.0f, 360.0f);
+							});
+						},
+						LOCTEXT("SkyboxRotationTip", "Yaw rotation of the optional skybox texture in degrees (0..360) (FJWeatherStylizedFragment::SkyboxRotationDegrees)."))
 				]
 			]
 

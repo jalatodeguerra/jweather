@@ -9,6 +9,7 @@
 
 class UNiagaraSystem;
 class USoundBase;
+class UTexture2D;
 
 /**
  * Base struct for modular, polymorphic weather state fragments stored inside TInstancedStruct.
@@ -106,6 +107,24 @@ struct JWEATHERCORE_API FJWeatherCloudFragment : public FJWeatherFragment
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "2.0"))
 	float NightCloudVisibility = 0.65f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float CumulusWeight = 0.7f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ToweringWeight = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float MackerelWeight = 0.25f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float StratusWeight = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float PaintedCloudOpacity = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float VolumetricCloudOpacity = 1.0f;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 };
@@ -338,6 +357,18 @@ struct JWEATHERCORE_API FJWeatherStylizedFragment : public FJWeatherFragment
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float MilkyWayIntensity = 0.85f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Skybox", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SkyboxBlend = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Skybox", meta = (ClampMin = "0.0", ClampMax = "4.0"))
+	float SkyboxExposure = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Skybox", meta = (ClampMin = "0.0", ClampMax = "360.0"))
+	float SkyboxRotationDegrees = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Skybox")
+	TSoftObjectPtr<UTexture2D> OptionalSkyboxTexture;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 };

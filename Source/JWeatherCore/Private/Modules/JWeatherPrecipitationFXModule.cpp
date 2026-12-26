@@ -348,9 +348,11 @@ void UJWeatherPrecipitationFXModule::UpdateEmitterComponent(
 	const bool bShouldBeActive = (Intensity > ActivationThreshold) && (SystemAsset != nullptr);
 	if (!bShouldBeActive)
 	{
-		if (IsValid(ComponentPtr) && ComponentPtr->IsActive())
+		if (IsValid(ComponentPtr))
 		{
-			ComponentPtr->Deactivate();
+			ComponentPtr->SetVariableFloat(TEXT("Intensity"), 0.0f);
+			ComponentPtr->DeactivateImmediate();
+			ComponentPtr->SetVisibility(false, true);
 		}
 		return;
 	}
@@ -377,9 +379,10 @@ void UJWeatherPrecipitationFXModule::UpdateEmitterComponent(
 	}
 
 	ComponentPtr->SetWorldLocation(EmitterLocation);
+	ComponentPtr->SetVisibility(true, true);
 	if (!ComponentPtr->IsActive())
 	{
-		ComponentPtr->Activate(false);
+		ComponentPtr->Activate(true);
 	}
 
 	ComponentPtr->SetVariableFloat(TEXT("Intensity"), Intensity);

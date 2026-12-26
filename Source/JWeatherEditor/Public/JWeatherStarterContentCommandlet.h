@@ -21,10 +21,11 @@ enum TextureAddress : int;
  * - MPC_JWeather (global Material Parameter Collection with all JW_* scalars and vectors)
  * - NPC_JWeather (Niagara Parameter Collection sourced from MPC_JWeather)
  * - 4 imported sky/cloud/moon textures under /JWeather/Textures/
+ * - 3 optional equirectangular skybox textures under /JWeather/Skyboxes/
  * - MF_JWeatherSurface (wetness, puddles with animated ripples, snow top-projection, frost sheen)
  * - MF_JWeatherFoliageWind (WorldPositionOffset sway + leaf flutter driven by wind MPC parameters)
- * - M_JWeather_SkyBackdrop (bIsSky physical sky backdrop behind volumetric clouds: SkyAtmosphereViewLuminance, Milky Way, Moon, Cirrus, Double Rainbow)
- * - M_JWeather_AnimeSky (stylized sky dome with gradient, crisp sun disc/halo, Milky Way, textured Moon, double rainbow, multi-layer painterly clouds)
+ * - M_JWeather_SkyBackdrop (bIsSky physical sky backdrop behind volumetric clouds: SkyAtmosphereViewLuminance, Procedural Starry Night, Optional Skybox, Moon, Double Rainbow, 5-layer painted clouds)
+ * - M_JWeather_AnimeSky (bIsSky stylized sky dome with gradient, crisp sun disc/halo, Procedural Starry Night, Optional Skybox, textured Moon, double rainbow, 5-layer painterly clouds)
  * - MF_JWeatherStylizedSurface (cel-banded wetness darkening and crisp step-edge snow accumulation)
  * - 11 starter UJWeatherPreset assets (Clear, Overcast, Rain, Thunderstorm, HeavySnow, Foggy, AnimeClear, AnimeSunset, ToonStorm, StarryNight, AfterRainRainbow)
  * - DA_JWeather_DefaultTransitionGraph (weighted bidirectional transition graph)
@@ -53,7 +54,9 @@ private:
 		const FString& FileName,
 		TextureAddress AddressX,
 		TextureAddress AddressY,
-		bool bSRGB);
+		bool bSRGB,
+		const FString& SourceSubDir = TEXT("Resources/SourceTextures"),
+		const FString& DestSubFolder = TEXT("/Textures/"));
 	UMaterialParameterCollection* CreateMaterialParameterCollection(const FString& MountPath);
 	UNiagaraParameterCollection* CreateNiagaraParameterCollection(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UMaterialFunction* CreateSurfaceMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
@@ -61,16 +64,17 @@ private:
 	UMaterial* CreateSkyBackdropMaterial(
 		const FString& MountPath,
 		UMaterialParameterCollection* SourceMPC,
-		UTexture2D* MilkyWayTex,
+		UTexture2D* CumulusTex,
 		UTexture2D* CirrusTex,
-		UTexture2D* MoonTex);
+		UTexture2D* MoonTex,
+		UTexture2D* DefaultSkyboxTex);
 	UMaterial* CreateAnimeSkyMaterial(
 		const FString& MountPath,
 		UMaterialParameterCollection* SourceMPC,
-		UTexture2D* MilkyWayTex,
 		UTexture2D* CumulusTex,
 		UTexture2D* CirrusTex,
-		UTexture2D* MoonTex);
+		UTexture2D* MoonTex,
+		UTexture2D* DefaultSkyboxTex);
 	UMaterial* CreateMoonDiscMaterial(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UMaterialFunction* CreateStylizedSurfaceMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UJWeatherPreset* CreatePresetAsset(const FString& PackagePath, const FString& AssetName, TFunctionRef<void(UJWeatherPreset*)> ConfigureFn);

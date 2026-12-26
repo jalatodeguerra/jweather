@@ -10,10 +10,14 @@
 #include "JWeatherStylizedSkyModule.generated.h"
 
 class AStaticMeshActor;
+class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UStaticMesh;
+class UStaticMeshComponent;
+class UTexture2D;
 class UVolumetricCloudComponent;
 class UWorld;
+struct FJWeatherStylizedFragment;
 
 /**
  * Output module managing a transient camera-centered anime/toon sky dome mesh
@@ -34,10 +38,13 @@ public:
 	TSoftObjectPtr<UStaticMesh> SkyDomeMesh;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "1.0"))
-	float SkyDomeScale = 4500.0f;
+	float SkyDomeScale = 9500.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float ActivationThreshold = 0.02f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	bool bAllowHybridVolumetricClouds = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
 	bool bHidePhotorealVolumetricCloudsWhenStylized = true;
@@ -48,6 +55,8 @@ public:
 private:
 	FVector ResolveViewLocation(const UWorld* World) const;
 	void EnsureSkyDomeActor(UWorld* World, const FVector& ViewLocation);
+	void EnsureStylizedSkyMID(UStaticMeshComponent* MeshComp);
+	void UpdateStylizedSkyTexture(const FJWeatherStylizedFragment* Stylized);
 	void SetSkyDomeVisible(bool bVisible);
 	void DestroySkyDomeActor();
 	void UpdateVolumetricCloudVisibility(bool bShouldHideClouds);
@@ -56,8 +65,19 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<AStaticMeshActor> SkyDomeActor;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> StylizedSkyMID;
+
+	TWeakObjectPtr<UMaterialInterface> OriginalStylizedSkyMaterial;
+
+	FSoftObjectPath CachedSkyboxTexturePath;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> CachedSkyboxTexture;
+
 	TWeakObjectPtr<UVolumetricCloudComponent> HiddenCloudComponent;
 	TSoftObjectPtr<UMaterialInterface> ActiveSkyMaterialRef;
 	TSoftObjectPtr<UStaticMesh> ActiveSkyDomeMeshRef;
 	bool bSavedCloudVisibility = true;
+	bool bDidHideCloudComponent = false;
 };

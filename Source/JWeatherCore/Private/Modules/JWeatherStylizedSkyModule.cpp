@@ -7,8 +7,10 @@
 #include "Data/JWeatherFragment.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
 #include "Time/JWeatherDefaultSkyRig.h"
@@ -26,6 +28,10 @@ void UJWeatherStylizedSkyModule::DeinitializeModule_Implementation()
 {
 	DestroySkyDomeActor();
 	RestoreVolumetricCloudVisibility();
+	StylizedSkyMID = nullptr;
+	OriginalStylizedSkyMaterial.Reset();
+	CachedSkyboxTexturePath.Reset();
+	CachedSkyboxTexture = nullptr;
 	ActiveSkyMaterialRef.Reset();
 	ActiveSkyDomeMeshRef.Reset();
 
@@ -46,7 +52,12 @@ void UJWeatherStylizedSkyModule::ApplyWeatherState_Implementation(const FJWeathe
 	const FJWeatherStylizedFragment* Stylized = ResolvedState.FindFragment<FJWeatherStylizedFragment>();
 	const float StylizedBlend = Stylized ? FMath::Clamp(Stylized->StylizedBlend, 0.0f, 1.0f) : 0.0f;
 
-	const bool bShouldHideClouds = bHidePhotorealVolumetricCloudsWhenStylized && (StylizedBlend >= 0.5f);
+	const FJWeatherCloudFragment* CloudFrag = ResolvedState.FindFragment<FJWeatherCloudFragment>();
+	const float VolumetricCloudOpacity = CloudFrag ? FMath::Clamp(CloudFrag->VolumetricCloudOpacity, 0.0f, 1.0f) : 1.0f;
+
+	const bool bHideForStylized = !bAllowHybridVolumetricClouds && bHidePhotorealVolumetricCloudsWhenStylized && (StylizedBlend >= 0.5f);
+	const bool bHideForOpacity = (VolumetricCloudOpacity <= 0.02f);
+	const bool bShouldHideClouds = bHideForStylized || bHideForOpacity;
 	UpdateVolumetricCloudVisibility(bShouldHideClouds);
 
 	if (StylizedBlend < ActivationThreshold)
@@ -62,6 +73,7 @@ void UJWeatherStylizedSkyModule::ApplyWeatherState_Implementation(const FJWeathe
 	{
 		SkyDomeActor->SetActorLocation(ViewLocation);
 		SkyDomeActor->SetActorScale3D(FVector(FMath::Max(1.0f, SkyDomeScale)));
+		UpdateStylizedSkyTexture(Stylized);
 		SetSkyDomeVisible(true);
 	}
 }
@@ -138,6 +150,7 @@ void UJWeatherStylizedSkyModule::EnsureSkyDomeActor(UWorld* World, const FVector
 			MeshComp->SetReceivesDecals(false);
 			MeshComp->bAffectDynamicIndirectLighting = false;
 			MeshComp->bAffectDistanceFieldLighting = false;
+			MeshComp->SetTranslucentSortPriority(-90);
 
 			if (!StylizedSkyMaterial.IsNull())
 			{
@@ -146,6 +159,7 @@ void UJWeatherStylizedSkyModule::EnsureSkyDomeActor(UWorld* World, const FVector
 					MeshComp->SetMaterial(0, SkyMatAsset);
 				}
 			}
+			EnsureStylizedSkyMID(MeshComp);
 		}
 
 		NewDome->SetActorScale3D(FVector(FMath::Max(1.0f, SkyDomeScale)));
@@ -161,6 +175,8 @@ void UJWeatherStylizedSkyModule::EnsureSkyDomeActor(UWorld* World, const FVector
 		return;
 	}
 
+	MeshComp->SetTranslucentSortPriority(-90);
+
 	if (ActiveSkyDomeMeshRef != SkyDomeMesh)
 	{
 		if (UStaticMesh* DomeMeshAsset = SkyDomeMesh.LoadSynchronous())
@@ -175,8 +191,89 @@ void UJWeatherStylizedSkyModule::EnsureSkyDomeActor(UWorld* World, const FVector
 		UMaterialInterface* SkyMatAsset = !StylizedSkyMaterial.IsNull()
 			? StylizedSkyMaterial.LoadSynchronous()
 			: nullptr;
+		StylizedSkyMID = nullptr;
+		OriginalStylizedSkyMaterial.Reset();
+		CachedSkyboxTexturePath.Reset();
+		CachedSkyboxTexture = nullptr;
 		MeshComp->SetMaterial(0, SkyMatAsset);
 		ActiveSkyMaterialRef = StylizedSkyMaterial;
+	}
+
+	EnsureStylizedSkyMID(MeshComp);
+}
+
+void UJWeatherStylizedSkyModule::EnsureStylizedSkyMID(UStaticMeshComponent* MeshComp)
+{
+	if (!MeshComp)
+	{
+		return;
+	}
+
+	UMaterialInterface* CurrentMat = MeshComp->GetMaterial(0);
+	if (!CurrentMat)
+	{
+		StylizedSkyMID = nullptr;
+		OriginalStylizedSkyMaterial.Reset();
+		CachedSkyboxTexturePath.Reset();
+		CachedSkyboxTexture = nullptr;
+		return;
+	}
+
+	if (CurrentMat == StylizedSkyMID && IsValid(StylizedSkyMID))
+	{
+		return;
+	}
+
+	// Unwrap any existing MID so we never construct a MID whose parent is another MID.
+	UMaterialInterface* SourceParent = CurrentMat;
+	while (UMaterialInstanceDynamic* ExistingMID = Cast<UMaterialInstanceDynamic>(SourceParent))
+	{
+		SourceParent = ExistingMID->Parent;
+	}
+
+	if (!SourceParent)
+	{
+		StylizedSkyMID = nullptr;
+		OriginalStylizedSkyMaterial.Reset();
+		CachedSkyboxTexturePath.Reset();
+		CachedSkyboxTexture = nullptr;
+		return;
+	}
+
+	OriginalStylizedSkyMaterial = SourceParent;
+	StylizedSkyMID = UMaterialInstanceDynamic::Create(SourceParent, this);
+	if (StylizedSkyMID)
+	{
+		MeshComp->SetMaterial(0, StylizedSkyMID);
+		CachedSkyboxTexturePath.Reset();
+		CachedSkyboxTexture = nullptr;
+	}
+}
+
+void UJWeatherStylizedSkyModule::UpdateStylizedSkyTexture(const FJWeatherStylizedFragment* Stylized)
+{
+	if (!IsValid(StylizedSkyMID))
+	{
+		return;
+	}
+
+	const FSoftObjectPath DesiredPath = Stylized
+		? Stylized->OptionalSkyboxTexture.ToSoftObjectPath()
+		: FSoftObjectPath();
+	if (DesiredPath == CachedSkyboxTexturePath)
+	{
+		return;
+	}
+
+	const bool bHadTexture = !CachedSkyboxTexturePath.IsNull();
+	CachedSkyboxTexturePath = DesiredPath;
+	CachedSkyboxTexture = !DesiredPath.IsNull()
+		? Stylized->OptionalSkyboxTexture.LoadSynchronous()
+		: nullptr;
+
+	if (CachedSkyboxTexture || bHadTexture)
+	{
+		StylizedSkyMID->SetTextureParameterValue(TEXT("OptionalSkyboxTexture"), CachedSkyboxTexture);
 	}
 }
 
@@ -204,6 +301,10 @@ void UJWeatherStylizedSkyModule::DestroySkyDomeActor()
 		SkyDomeActor->Destroy();
 	}
 	SkyDomeActor = nullptr;
+	StylizedSkyMID = nullptr;
+	OriginalStylizedSkyMaterial.Reset();
+	CachedSkyboxTexturePath.Reset();
+	CachedSkyboxTexture = nullptr;
 }
 
 void UJWeatherStylizedSkyModule::UpdateVolumetricCloudVisibility(bool bShouldHideClouds)
@@ -225,6 +326,7 @@ void UJWeatherStylizedSkyModule::UpdateVolumetricCloudVisibility(bool bShouldHid
 		{
 			HiddenCloudComponent = CloudComp;
 			bSavedCloudVisibility = CloudComp->IsVisible();
+			bDidHideCloudComponent = false;
 		}
 	}
 
@@ -233,6 +335,7 @@ void UJWeatherStylizedSkyModule::UpdateVolumetricCloudVisibility(bool bShouldHid
 		if (ActiveHiddenComp->IsVisible())
 		{
 			ActiveHiddenComp->SetVisibility(false);
+			bDidHideCloudComponent = true;
 		}
 	}
 }
@@ -241,7 +344,7 @@ void UJWeatherStylizedSkyModule::RestoreVolumetricCloudVisibility()
 {
 	if (UVolumetricCloudComponent* CloudComp = HiddenCloudComponent.Get())
 	{
-		if (CloudComp->IsVisible() != bSavedCloudVisibility)
+		if (bDidHideCloudComponent && CloudComp->IsVisible() != bSavedCloudVisibility)
 		{
 			CloudComp->SetVisibility(bSavedCloudVisibility);
 		}
@@ -249,4 +352,5 @@ void UJWeatherStylizedSkyModule::RestoreVolumetricCloudVisibility()
 
 	HiddenCloudComponent.Reset();
 	bSavedCloudVisibility = true;
+	bDidHideCloudComponent = false;
 }

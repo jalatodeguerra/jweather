@@ -16,8 +16,11 @@ class UMaterialParameterCollection;
 class UMaterialParameterCollectionInstance;
 class USkyAtmosphereComponent;
 class USkyLightComponent;
+class UStaticMeshComponent;
+class UTexture2D;
 class UVolumetricCloudComponent;
 class UJWeatherWorldSubsystem;
+struct FJWeatherStylizedFragment;
 
 /**
  * Weather module driving SkyAtmosphere, ExponentialHeightFog, SkyLight, directional sun/moon lights,
@@ -98,16 +101,16 @@ public:
 	FName StormAlbedoParamName = TEXT("Storm_AlbedoColor");
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float CoverageOutputMin = -0.42f;
+	float CoverageOutputMin = -0.38f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float CoverageOutputMax = 0.68f;
+	float CoverageOutputMax = 0.28f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
 	float DensityOutputMin = 0.006f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds")
-	float DensityOutputMax = 0.025f;
+	float DensityOutputMax = 0.020f;
 
 	/** Binds to the registered AJWeatherDefaultSkyRig or discovers scene sky/fog/light components via actor iteration. */
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Sky")
@@ -126,6 +129,8 @@ private:
 	UMaterialParameterCollectionInstance* ResolveMPCInstance(UWorld* World);
 	void ResetBindings();
 	void RestoreCloudMaterial();
+	void RestoreSkyBackdropMaterial();
+	void UpdateSkyBackdropTexture(const FJWeatherStylizedFragment* StylizedFrag);
 
 	TWeakObjectPtr<AJWeatherDefaultSkyRig> BoundSkyRig;
 	TWeakObjectPtr<USkyAtmosphereComponent> BoundSkyAtmosphere;
@@ -141,6 +146,18 @@ private:
 
 	TWeakObjectPtr<UMaterialInterface> OriginalCloudMaterial;
 
+	TWeakObjectPtr<UStaticMeshComponent> CachedSkyBackdropComponent;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> SkyBackdropMID;
+
+	TWeakObjectPtr<UMaterialInterface> OriginalSkyBackdropMaterial;
+
+	FSoftObjectPath CachedSkyBackdropTexturePath;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> CachedSkyBackdropTexture;
+
 	TWeakObjectPtr<UMaterialParameterCollection> CachedMPCAsset;
 	TWeakObjectPtr<UMaterialParameterCollectionInstance> CachedMPCInstance;
 
@@ -154,4 +171,5 @@ private:
 	float AccumulatedCloudWindDrift = 0.0f;
 	float RetryDiscoveryCooldown = 0.0f;
 	bool bPendingRetryDiscovery = false;
+	bool bCloudHiddenByOpacity = false;
 };

@@ -729,12 +729,24 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 	CloudFrom.CirrusCoverage = 0.1f;
 	CloudFrom.CloudScaleMultiplier = 1.0f;
 	CloudFrom.NightCloudVisibility = 0.4f;
+	CloudFrom.CumulusWeight = 0.2f;
+	CloudFrom.ToweringWeight = 0.1f;
+	CloudFrom.MackerelWeight = 0.0f;
+	CloudFrom.StratusWeight = 0.8f;
+	CloudFrom.PaintedCloudOpacity = 0.2f;
+	CloudFrom.VolumetricCloudOpacity = 1.0f;
 
 	FJWeatherCloudFragment CloudTo;
 	CloudTo.CloudType = EJWeatherCloudType::ToweringCumulonimbus;
 	CloudTo.CirrusCoverage = 0.9f;
 	CloudTo.CloudScaleMultiplier = 2.0f;
 	CloudTo.NightCloudVisibility = 1.6f;
+	CloudTo.CumulusWeight = 1.0f;
+	CloudTo.ToweringWeight = 0.9f;
+	CloudTo.MackerelWeight = 0.8f;
+	CloudTo.StratusWeight = 0.0f;
+	CloudTo.PaintedCloudOpacity = 1.0f;
+	CloudTo.VolumetricCloudOpacity = 0.2f;
 
 	// Below 0.5 alpha retains source CloudType while linearly blending floats
 	{
@@ -744,6 +756,12 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 		TestEqual(TEXT("Cloud.Alpha025.CirrusCoverage"), Blended.CirrusCoverage, 0.3f, Tol);
 		TestEqual(TEXT("Cloud.Alpha025.ScaleMult"), Blended.CloudScaleMultiplier, 1.25f, Tol);
 		TestEqual(TEXT("Cloud.Alpha025.NightVis"), Blended.NightCloudVisibility, 0.7f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.CumulusWeight"), Blended.CumulusWeight, 0.4f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.ToweringWeight"), Blended.ToweringWeight, 0.3f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.MackerelWeight"), Blended.MackerelWeight, 0.2f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.StratusWeight"), Blended.StratusWeight, 0.6f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.PaintedCloudOpacity"), Blended.PaintedCloudOpacity, 0.4f, Tol);
+		TestEqual(TEXT("Cloud.Alpha025.VolumetricCloudOpacity"), Blended.VolumetricCloudOpacity, 0.8f, Tol);
 	}
 
 	FJWeatherAtmosphereFragment AtmoFrom;
@@ -758,9 +776,15 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 
 	FJWeatherStylizedFragment StylizedFrom;
 	StylizedFrom.MilkyWayIntensity = 0.2f;
+	StylizedFrom.SkyboxBlend = 0.0f;
+	StylizedFrom.SkyboxExposure = 1.0f;
+	StylizedFrom.SkyboxRotationDegrees = 0.0f;
 
 	FJWeatherStylizedFragment StylizedTo;
 	StylizedTo.MilkyWayIntensity = 1.0f;
+	StylizedTo.SkyboxBlend = 0.8f;
+	StylizedTo.SkyboxExposure = 2.0f;
+	StylizedTo.SkyboxRotationDegrees = 180.0f;
 
 	// Full FJWeatherState blend at Alpha = 0.5 switches discrete flags/enums and interpolates scalars
 	{
@@ -784,6 +808,12 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 			TestEqual(TEXT("State.CirrusCoverage"), OutCloud->CirrusCoverage, 0.5f, Tol);
 			TestEqual(TEXT("State.CloudScaleMultiplier"), OutCloud->CloudScaleMultiplier, 1.5f, Tol);
 			TestEqual(TEXT("State.NightCloudVisibility"), OutCloud->NightCloudVisibility, 1.0f, Tol);
+			TestEqual(TEXT("State.CumulusWeight"), OutCloud->CumulusWeight, 0.6f, Tol);
+			TestEqual(TEXT("State.ToweringWeight"), OutCloud->ToweringWeight, 0.5f, Tol);
+			TestEqual(TEXT("State.MackerelWeight"), OutCloud->MackerelWeight, 0.4f, Tol);
+			TestEqual(TEXT("State.StratusWeight"), OutCloud->StratusWeight, 0.4f, Tol);
+			TestEqual(TEXT("State.PaintedCloudOpacity"), OutCloud->PaintedCloudOpacity, 0.6f, Tol);
+			TestEqual(TEXT("State.VolumetricCloudOpacity"), OutCloud->VolumetricCloudOpacity, 0.6f, Tol);
 		}
 
 		const FJWeatherAtmosphereFragment* OutAtmo = BlendedState.FindFragment<FJWeatherAtmosphereFragment>();
@@ -800,6 +830,9 @@ bool FJWeatherCloudsTypesAndAtmosphereBlendTest::RunTest(const FString& Paramete
 		if (OutStylized)
 		{
 			TestEqual(TEXT("State.MilkyWayIntensity"), OutStylized->MilkyWayIntensity, 0.6f, Tol);
+			TestEqual(TEXT("State.SkyboxBlend"), OutStylized->SkyboxBlend, 0.4f, Tol);
+			TestEqual(TEXT("State.SkyboxExposure"), OutStylized->SkyboxExposure, 1.5f, Tol);
+			TestEqual(TEXT("State.SkyboxRotationDegrees"), OutStylized->SkyboxRotationDegrees, 90.0f, Tol);
 		}
 	}
 

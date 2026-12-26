@@ -1,6 +1,7 @@
 // Copyright JWeather. All Rights Reserved.
 
 #include "Data/JWeatherFragment.h"
+#include "Engine/Texture2D.h"
 #include "NiagaraSystem.h"
 #include "Sound/SoundBase.h"
 
@@ -40,6 +41,12 @@ void FJWeatherCloudFragment::BlendWith(const FJWeatherFragment& Other, float Alp
 	CirrusCoverage = FMath::Lerp(CirrusCoverage, Target.CirrusCoverage, ClampedAlpha);
 	CloudScaleMultiplier = FMath::Lerp(CloudScaleMultiplier, Target.CloudScaleMultiplier, ClampedAlpha);
 	NightCloudVisibility = FMath::Lerp(NightCloudVisibility, Target.NightCloudVisibility, ClampedAlpha);
+	CumulusWeight = FMath::Lerp(CumulusWeight, Target.CumulusWeight, ClampedAlpha);
+	ToweringWeight = FMath::Lerp(ToweringWeight, Target.ToweringWeight, ClampedAlpha);
+	MackerelWeight = FMath::Lerp(MackerelWeight, Target.MackerelWeight, ClampedAlpha);
+	StratusWeight = FMath::Lerp(StratusWeight, Target.StratusWeight, ClampedAlpha);
+	PaintedCloudOpacity = FMath::Lerp(PaintedCloudOpacity, Target.PaintedCloudOpacity, ClampedAlpha);
+	VolumetricCloudOpacity = FMath::Lerp(VolumetricCloudOpacity, Target.VolumetricCloudOpacity, ClampedAlpha);
 
 	if (ClampedAlpha >= 0.5f)
 	{
@@ -193,4 +200,12 @@ void FJWeatherStylizedFragment::BlendWith(const FJWeatherFragment& Other, float 
 	RimLightStrength = FMath::Lerp(RimLightStrength, Target.RimLightStrength, ClampedAlpha);
 	StarfieldIntensity = FMath::Lerp(StarfieldIntensity, Target.StarfieldIntensity, ClampedAlpha);
 	MilkyWayIntensity = FMath::Lerp(MilkyWayIntensity, Target.MilkyWayIntensity, ClampedAlpha);
+	SkyboxBlend = FMath::Lerp(SkyboxBlend, Target.SkyboxBlend, ClampedAlpha);
+	SkyboxExposure = FMath::Lerp(SkyboxExposure, Target.SkyboxExposure, ClampedAlpha);
+	SkyboxRotationDegrees = FMath::Lerp(SkyboxRotationDegrees, Target.SkyboxRotationDegrees, ClampedAlpha);
+
+	if (ClampedAlpha >= 0.5f && !Target.OptionalSkyboxTexture.IsNull())
+	{
+		OptionalSkyboxTexture = Target.OptionalSkyboxTexture;
+	}
 }

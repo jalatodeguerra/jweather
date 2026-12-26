@@ -49,6 +49,15 @@ namespace FJWeatherMPCParams
 	static const FName JW_NightCloudVisibility(TEXT("JW_NightCloudVisibility"));
 	static const FName JW_RainbowIntensity(TEXT("JW_RainbowIntensity"));
 	static const FName JW_MilkyWayIntensity(TEXT("JW_MilkyWayIntensity"));
+	static const FName JW_CumulusWeight(TEXT("JW_CumulusWeight"));
+	static const FName JW_ToweringWeight(TEXT("JW_ToweringWeight"));
+	static const FName JW_MackerelWeight(TEXT("JW_MackerelWeight"));
+	static const FName JW_StratusWeight(TEXT("JW_StratusWeight"));
+	static const FName JW_PaintedCloudOpacity(TEXT("JW_PaintedCloudOpacity"));
+	static const FName JW_VolumetricCloudOpacity(TEXT("JW_VolumetricCloudOpacity"));
+	static const FName JW_SkyboxBlend(TEXT("JW_SkyboxBlend"));
+	static const FName JW_SkyboxExposure(TEXT("JW_SkyboxExposure"));
+	static const FName JW_SkyboxRotationRad(TEXT("JW_SkyboxRotationRad"));
 
 	// Vectors
 	static const FName JW_WindDirection(TEXT("JW_WindDirection"));
