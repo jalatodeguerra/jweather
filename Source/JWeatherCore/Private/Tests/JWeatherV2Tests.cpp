@@ -188,7 +188,7 @@ bool FJWeatherV2DriverSubsystemCoordinationTest::RunTest(const FString& Paramete
 		// 2.0s = 1.0s hold + 1.0s transition => arrives at RainPreset in one tick
 		GraphDriver->TickDriver(2.0f);
 		TestTrue(TEXT("GraphOvershootReachedRainPreset"), GraphDriver->GetCurrentPreset() == RainPreset);
-		TestFalse(TEXT("GraphOvershootCompletedTransition"), GraphDriver->IsTransitioning());
+		TestNull(TEXT("GraphOvershootCompletedTransition"), GraphDriver->GetTargetPreset());
 	}
 
 	Subsystem->SetActiveDriver(nullptr);
@@ -256,7 +256,6 @@ bool FJWeatherV2ReplicationStormCellAndDrySurfaceTest::RunTest(const FString& Pa
 	FJWeatherStormCellArray ProxyArray;
 	ProxyArray.OwnerActor = RepActor;
 	FFastArraySerializer::FPostReplicatedReceiveParameters ReceiveParams;
-	ReceiveParams.bHasMoreUnmappedReferences = false;
 	ProxyArray.PostReplicatedReceive(ReceiveParams);
 
 	TestEqual(TEXT("PostRemoveObservedCount"), ObservedIds.Num(), 1);
@@ -524,9 +523,9 @@ bool FJWeatherV2ShelterChannelsAndSurfaceEdgeCasesTest::RunTest(const FString& P
 		{
 			Volume->bEnabled = true;
 			Volume->ShelterStrength = 0.9f;
-			Volume->bBlockPrecipitation = true;
-			Volume->bBlockWetness = false;
-			Volume->bBlockAudio = false;
+			Volume->bSuppressPrecipitation = true;
+			Volume->bSuppressWetness = false;
+			Volume->bMuffleAudio = false;
 
 			TestTrue(TEXT("AppliesToAny"), Volume->AppliesToShelterChannel(EJWeatherShelterChannel::Any));
 			TestTrue(TEXT("AppliesToPrecipitation"), Volume->AppliesToShelterChannel(EJWeatherShelterChannel::Precipitation));
