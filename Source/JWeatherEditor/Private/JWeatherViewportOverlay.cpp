@@ -17,7 +17,7 @@
 namespace JWeatherViewportOverlayInternal
 {
 	static constexpr float TickIntervalSeconds = 0.05f;
-	static constexpr float GizmoLifeTimeSeconds = 0.1f;
+	static constexpr float GizmoLifeTimeSeconds = 0.055f;
 
 	static UWorld* GetTargetWorld()
 	{

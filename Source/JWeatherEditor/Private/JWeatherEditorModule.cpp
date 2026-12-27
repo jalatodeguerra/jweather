@@ -303,8 +303,11 @@ namespace JWeatherEditorConsole
 		AJWeatherDefaultSkyRig* SkyRig = nullptr;
 		for (TActorIterator<AJWeatherDefaultSkyRig> It(TargetWorld); It; ++It)
 		{
-			SkyRig = *It;
-			break;
+			if (IsValid(*It))
+			{
+				SkyRig = *It;
+				break;
+			}
 		}
 
 		if (!SkyRig)
@@ -481,6 +484,15 @@ void FJWeatherEditorModule::RegisterTabSpawner()
 
 void FJWeatherEditorModule::UnregisterTabSpawner()
 {
+	if (TSharedPtr<SDockTab> OpenTab = PreviewTabWeak.Pin())
+	{
+		if (!IsRunningCommandlet() && FSlateApplication::IsInitialized())
+		{
+			OpenTab->RequestCloseTab();
+		}
+	}
+	PreviewTabWeak.Reset();
+
 	if (!bTabSpawnerRegistered)
 	{
 		return;
@@ -546,19 +558,29 @@ void FJWeatherEditorModule::UnregisterMenus()
 
 TSharedRef<SDockTab> FJWeatherEditorModule::SpawnPreviewTab(const FSpawnTabArgs& Args)
 {
-	return SNew(SDockTab)
+	TSharedRef<SDockTab> Tab = SNew(SDockTab)
 		.TabRole(ETabRole::NomadTab)
 		[
 			SNew(SJWeatherEditorPreviewPanel)
-			.OnGetGizmosEnabled(FJWeatherGetBoolDelegate::CreateLambda([this]() -> bool
+			.OnGetGizmosEnabled(FJWeatherGetBoolDelegate::CreateLambda([]() -> bool
 			{
-				return ViewportOverlay.IsEnabled();
+				if (const FJWeatherEditorModule* Module = FModuleManager::GetModulePtr<FJWeatherEditorModule>(TEXT("JWeatherEditor")))
+				{
+					return Module->GetViewportOverlay().IsEnabled();
+				}
+				return false;
 			}))
-			.OnSetGizmosEnabled(FJWeatherSetBoolDelegate::CreateLambda([this](const bool bEnable)
+			.OnSetGizmosEnabled(FJWeatherSetBoolDelegate::CreateLambda([](const bool bEnable)
 			{
-				ViewportOverlay.SetEnabled(bEnable);
+				if (FJWeatherEditorModule* Module = FModuleManager::GetModulePtr<FJWeatherEditorModule>(TEXT("JWeatherEditor")))
+				{
+					Module->GetViewportOverlay().SetEnabled(bEnable);
+				}
 			}))
 		];
+
+	PreviewTabWeak = Tab;
+	return Tab;
 }
 
 void FJWeatherEditorModule::RegisterConsoleCommands()

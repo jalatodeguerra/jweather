@@ -35,6 +35,8 @@ private:
 	AJWeatherDefaultSkyRig* ResolveSkyRig(UWorld* World) const;
 	FVector GetCameraOrOriginLocation(UWorld* World, bool bIsPIE) const;
 	void RequestViewportRedraw() const;
+	void FlushModulesImmediate(UJWeatherWorldSubsystem* Subsystem) const;
+	bool ApplySkyRigChange(const FText& TransactionLabel, const TFunctionRef<void(AJWeatherDefaultSkyRig&)>& Mutator);
 
 	void ApplyPresetByPath(const FString& AssetObjectPath, const FString& DisplayLabel, float SuggestedTimeOfDayHours = -1.0f);
 	void ApplyModifiedState(const TFunctionRef<void(FJWeatherState&)>& Mutator);
@@ -54,7 +56,8 @@ private:
 		int32 MaxFractionalDigits,
 		TAttribute<float> ValueAttribute,
 		TFunction<void(float)> OnChanged,
-		const FText& ToolTipText) const;
+		const FText& ToolTipText,
+		float MaxSliderValue = -1.0f) const;
 
 	float TransitionDurationSeconds = 2.0f;
 	FText LastActionMessage;
