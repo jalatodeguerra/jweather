@@ -28,8 +28,12 @@ void UJWeatherCelestialVaultBridgeModule::InitializeModule_Implementation(UJWeat
 	CachedMoonIntensityMultiplier = 1.0f;
 	CachedAtmosphereTint = FLinearColor::White;
 	bHasCapturedBaseColors = false;
+	bHasLastWrittenSunColor = false;
+	bHasLastWrittenMoonColor = false;
 	bHasAppliedAttenuation = false;
+	LastWrittenSunIntensity = -1.0f;
 	LastWrittenMoonIntensity = -1.0f;
+	RetryDiscoveryCooldown = 0.0f;
 
 	if (InSubsystem)
 	{
@@ -46,12 +50,16 @@ void UJWeatherCelestialVaultBridgeModule::InitializeModule_Implementation(UJWeat
 
 void UJWeatherCelestialVaultBridgeModule::DeinitializeModule_Implementation()
 {
-	UnbindFromCelestialVaultActor(bApplyPostUpdateAttenuation && bHasAppliedAttenuation);
+	UnbindFromCelestialVaultActor(bHasAppliedAttenuation);
 	UnbindFromDaySequenceSubsystem();
 
 	bHasCapturedBaseColors = false;
+	bHasLastWrittenSunColor = false;
+	bHasLastWrittenMoonColor = false;
 	bHasAppliedAttenuation = false;
+	LastWrittenSunIntensity = -1.0f;
 	LastWrittenMoonIntensity = -1.0f;
+	RetryDiscoveryCooldown = 0.0f;
 	CachedSunIntensityMultiplier = 1.0f;
 	CachedMoonIntensityMultiplier = 1.0f;
 	CachedAtmosphereTint = FLinearColor::White;
@@ -69,11 +77,20 @@ void UJWeatherCelestialVaultBridgeModule::DeinitializeModule_Implementation()
 
 void UJWeatherCelestialVaultBridgeModule::ApplyWeatherState_Implementation(const FJWeatherState& ResolvedState, float DeltaTime)
 {
-	(void)DeltaTime;
+	const float SafeDeltaTime = FMath::Max(DeltaTime, 0.0f);
 
 	if (!BoundCelestialVaultActor.IsValid())
 	{
-		RefreshCelestialVaultBinding();
+		RetryDiscoveryCooldown -= SafeDeltaTime;
+		if (RetryDiscoveryCooldown <= 0.0f)
+		{
+			RefreshCelestialVaultBinding();
+			RetryDiscoveryCooldown = BoundCelestialVaultActor.IsValid() ? 0.0f : 1.0f;
+		}
+	}
+	else
+	{
+		RetryDiscoveryCooldown = 0.0f;
 	}
 
 	if (const FJWeatherAtmosphereFragment* AtmoFrag = ResolvedState.FindFragment<FJWeatherAtmosphereFragment>())
@@ -93,11 +110,15 @@ void UJWeatherCelestialVaultBridgeModule::ApplyWeatherState_Implementation(const
 	{
 		ApplyPostUpdateAttenuation(false);
 	}
+	else if (bHasAppliedAttenuation)
+	{
+		RestoreActorLightDefaults();
+	}
 }
 
 void UJWeatherCelestialVaultBridgeModule::RefreshCelestialVaultBinding()
 {
-	UnbindFromCelestialVaultActor(false);
+	UnbindFromCelestialVaultActor(bHasAppliedAttenuation);
 
 	UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem();
 	if (!Subsystem)
@@ -123,8 +144,11 @@ void UJWeatherCelestialVaultBridgeModule::RefreshCelestialVaultBinding()
 	{
 		for (TActorIterator<ACelestialVaultDaySequenceActor> It(World); It; ++It)
 		{
-			ResolvedActor = *It;
-			break;
+			if (IsValid(*It))
+			{
+				ResolvedActor = *It;
+				break;
+			}
 		}
 	}
 
@@ -182,7 +206,7 @@ void UJWeatherCelestialVaultBridgeModule::BindToCelestialVaultActor(ACelestialVa
 		return;
 	}
 
-	UnbindFromCelestialVaultActor(false);
+	UnbindFromCelestialVaultActor(bHasAppliedAttenuation);
 
 	if (!Actor)
 	{
@@ -191,15 +215,21 @@ void UJWeatherCelestialVaultBridgeModule::BindToCelestialVaultActor(ACelestialVa
 
 	BoundCelestialVaultActor = Actor;
 	bHasAppliedAttenuation = false;
+	bHasLastWrittenSunColor = false;
+	bHasLastWrittenMoonColor = false;
+	LastWrittenSunIntensity = -1.0f;
 	LastWrittenMoonIntensity = -1.0f;
+	RetryDiscoveryCooldown = 0.0f;
 
 	if (const UDirectionalLightComponent* SunLight = Actor->SunLightComponent)
 	{
 		CachedBaseSunColor = FLinearColor(SunLight->GetLightColor());
+		CachedBaseSunIntensity = FMath::Max(0.0f, SunLight->Intensity);
 	}
 	else
 	{
 		CachedBaseSunColor = FLinearColor::White;
+		CachedBaseSunIntensity = FMath::Max(0.0f, Actor->SunLightIntensity);
 	}
 
 	if (const UDirectionalLightComponent* MoonLight = Actor->MoonLightComponent)
@@ -239,6 +269,11 @@ void UJWeatherCelestialVaultBridgeModule::UnbindFromCelestialVaultActor(bool bRe
 
 	DaySequenceUpdateHandle.Reset();
 	BoundCelestialVaultActor.Reset();
+	bHasAppliedAttenuation = false;
+	bHasLastWrittenSunColor = false;
+	bHasLastWrittenMoonColor = false;
+	LastWrittenSunIntensity = -1.0f;
+	LastWrittenMoonIntensity = -1.0f;
 }
 
 void UJWeatherCelestialVaultBridgeModule::HandleDaySequenceActorSet(ADaySequenceActor* NewActor)
@@ -259,13 +294,13 @@ void UJWeatherCelestialVaultBridgeModule::HandleDaySequenceUpdate()
 		return;
 	}
 
-	// When playing, ADaySequenceActor invokes SequencePlayerUpdated() (and therefore
-	// ACelestialVaultDaySequenceActor::UpdateBodiesMotion()) immediately before broadcasting
-	// OnDaySequenceUpdate, so MoonLightComponent->Intensity holds the fresh unattenuated value.
-	ApplyPostUpdateAttenuation(Actor->IsPlaying());
+	// ADaySequenceActor invokes UpdateBodiesMotion() immediately before broadcasting
+	// OnDaySequenceUpdate (both during playback and during paused/editor scrubbing), so
+	// SunLightComponent and MoonLightComponent hold fresh unattenuated baselines.
+	ApplyPostUpdateAttenuation(true);
 }
 
-void UJWeatherCelestialVaultBridgeModule::ApplyPostUpdateAttenuation(bool bForceCaptureBaseMoonIntensity)
+void UJWeatherCelestialVaultBridgeModule::ApplyPostUpdateAttenuation(bool bForceCaptureBaselines)
 {
 	ACelestialVaultDaySequenceActor* Actor = BoundCelestialVaultActor.Get();
 	if (!Actor)
@@ -276,30 +311,68 @@ void UJWeatherCelestialVaultBridgeModule::ApplyPostUpdateAttenuation(bool bForce
 	if (!bHasCapturedBaseColors)
 	{
 		CachedBaseSunColor = Actor->SunLightComponent ? FLinearColor(Actor->SunLightComponent->GetLightColor()) : FLinearColor::White;
+		CachedBaseSunIntensity = Actor->SunLightComponent
+			? FMath::Max(0.0f, Actor->SunLightComponent->Intensity)
+			: FMath::Max(0.0f, Actor->SunLightIntensity);
 		CachedBaseMoonColor = Actor->MoonLightComponent ? FLinearColor(Actor->MoonLightComponent->GetLightColor()) : FLinearColor::White;
+		CachedBaseMoonIntensity = Actor->MoonLightComponent
+			? FMath::Max(0.0f, Actor->MoonLightComponent->Intensity)
+			: FMath::Max(0.0f, Actor->MoonLightIntensity);
 		bHasCapturedBaseColors = true;
 	}
 
 	if (UDirectionalLightComponent* SunLight = Actor->SunLightComponent)
 	{
-		const float TargetSunIntensity = FMath::Max(0.0f, Actor->SunLightIntensity) * FMath::Max(0.0f, CachedSunIntensityMultiplier);
+		if (bForceCaptureBaselines
+			|| !bHasAppliedAttenuation
+			|| !FMath::IsNearlyEqual(SunLight->Intensity, LastWrittenSunIntensity, KINDA_SMALL_NUMBER))
+		{
+			CachedBaseSunIntensity = FMath::Max(0.0f, SunLight->Intensity);
+		}
+
+		const FLinearColor CurrentSunColor(SunLight->GetLightColor());
+		if (bForceCaptureBaselines
+			|| !bHasAppliedAttenuation
+			|| !bHasLastWrittenSunColor
+			|| !CurrentSunColor.Equals(LastWrittenSunColor, KINDA_SMALL_NUMBER))
+		{
+			CachedBaseSunColor = CurrentSunColor;
+		}
+
+		const float TargetSunIntensity = CachedBaseSunIntensity * FMath::Max(0.0f, CachedSunIntensityMultiplier);
+		const FLinearColor TargetSunColor = CachedBaseSunColor * CachedAtmosphereTint;
 		SunLight->SetIntensity(TargetSunIntensity);
-		SunLight->SetLightColor(CachedBaseSunColor * CachedAtmosphereTint, true);
+		SunLight->SetLightColor(TargetSunColor, true);
+		LastWrittenSunIntensity = TargetSunIntensity;
+		LastWrittenSunColor = FLinearColor(SunLight->GetLightColor());
+		bHasLastWrittenSunColor = true;
 	}
 
 	if (UDirectionalLightComponent* MoonLight = Actor->MoonLightComponent)
 	{
-		if (bForceCaptureBaseMoonIntensity
+		if (bForceCaptureBaselines
 			|| !bHasAppliedAttenuation
 			|| !FMath::IsNearlyEqual(MoonLight->Intensity, LastWrittenMoonIntensity, KINDA_SMALL_NUMBER))
 		{
 			CachedBaseMoonIntensity = FMath::Max(0.0f, MoonLight->Intensity);
 		}
 
+		const FLinearColor CurrentMoonColor(MoonLight->GetLightColor());
+		if (bForceCaptureBaselines
+			|| !bHasAppliedAttenuation
+			|| !bHasLastWrittenMoonColor
+			|| !CurrentMoonColor.Equals(LastWrittenMoonColor, KINDA_SMALL_NUMBER))
+		{
+			CachedBaseMoonColor = CurrentMoonColor;
+		}
+
 		const float TargetMoonIntensity = CachedBaseMoonIntensity * FMath::Max(0.0f, CachedMoonIntensityMultiplier);
+		const FLinearColor TargetMoonColor = CachedBaseMoonColor * CachedAtmosphereTint;
 		MoonLight->SetIntensity(TargetMoonIntensity);
-		MoonLight->SetLightColor(CachedBaseMoonColor * CachedAtmosphereTint, true);
+		MoonLight->SetLightColor(TargetMoonColor, true);
 		LastWrittenMoonIntensity = TargetMoonIntensity;
+		LastWrittenMoonColor = FLinearColor(MoonLight->GetLightColor());
+		bHasLastWrittenMoonColor = true;
 	}
 
 	bHasAppliedAttenuation = true;
@@ -310,12 +383,13 @@ void UJWeatherCelestialVaultBridgeModule::RestoreActorLightDefaults()
 	ACelestialVaultDaySequenceActor* Actor = BoundCelestialVaultActor.Get();
 	if (!Actor)
 	{
+		bHasAppliedAttenuation = false;
 		return;
 	}
 
 	if (UDirectionalLightComponent* SunLight = Actor->SunLightComponent)
 	{
-		SunLight->SetIntensity(FMath::Max(0.0f, Actor->SunLightIntensity));
+		SunLight->SetIntensity(FMath::Max(0.0f, CachedBaseSunIntensity));
 		if (bHasCapturedBaseColors)
 		{
 			SunLight->SetLightColor(CachedBaseSunColor, true);
@@ -330,6 +404,12 @@ void UJWeatherCelestialVaultBridgeModule::RestoreActorLightDefaults()
 			MoonLight->SetLightColor(CachedBaseMoonColor, true);
 		}
 	}
+
+	bHasAppliedAttenuation = false;
+	bHasLastWrittenSunColor = false;
+	bHasLastWrittenMoonColor = false;
+	LastWrittenSunIntensity = -1.0f;
+	LastWrittenMoonIntensity = -1.0f;
 }
 
 float UJWeatherCelestialVaultBridgeModule::GetTimeOfDayHours_Implementation() const

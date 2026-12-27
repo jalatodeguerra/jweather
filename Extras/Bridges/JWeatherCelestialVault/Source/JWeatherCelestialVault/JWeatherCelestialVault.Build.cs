@@ -15,7 +15,6 @@ public class JWeatherCelestialVault : ModuleRules
 				"CoreUObject",
 				"Engine",
 				"JWeatherCore",
-				"JWeatherDaySequence",
 				"DaySequence",
 				"CelestialVault"
 			}

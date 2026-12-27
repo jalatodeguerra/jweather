@@ -26,6 +26,7 @@ struct FJWeatherReplicatedSurfaceState;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FJWeatherOnPresetChanged, UJWeatherPreset*, NewPreset);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FJWeatherOnStateUpdated, const FJWeatherState&, ResolvedState);
+DECLARE_MULTICAST_DELEGATE_OneParam(FJWeatherOnStateUpdatedNative, const FJWeatherState&);
 
 /**
  * Per-world orchestrator for weather presets, transitions, drivers, modules, time providers,
@@ -185,6 +186,9 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "JWeather|Events")
 	FJWeatherOnStateUpdated OnWeatherStateUpdated;
+
+	/** Native C++ mirror of OnWeatherStateUpdated for non-dynamic listeners. */
+	FJWeatherOnStateUpdatedNative OnWeatherStateUpdatedNative;
 
 protected:
 	// UWorldSubsystem interface

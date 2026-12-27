@@ -179,6 +179,7 @@ void UJWeatherWorldSubsystem::Deinitialize()
 
 	OnWeatherPresetChanged.Clear();
 	OnWeatherStateUpdated.Clear();
+	OnWeatherStateUpdatedNative.Clear();
 
 	Super::Deinitialize();
 }
@@ -301,6 +302,7 @@ void UJWeatherWorldSubsystem::Tick(float DeltaTime)
 	}
 
 	OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+	OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 }
 
 TStatId UJWeatherWorldSubsystem::GetStatId() const
@@ -353,6 +355,7 @@ void UJWeatherWorldSubsystem::NotifyDriverPresetTransition(
 	if (SafeDuration <= 0.0f)
 	{
 		OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+		OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 	}
 }
 
@@ -411,6 +414,7 @@ void UJWeatherWorldSubsystem::SetWeatherPreset(UJWeatherPreset* Preset, float Tr
 
 		OnWeatherPresetChanged.Broadcast(CurrentPreset);
 		OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+		OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 	}
 	else
 	{
@@ -457,6 +461,7 @@ void UJWeatherWorldSubsystem::SetWeatherStateImmediate(const FJWeatherState& New
 	}
 
 	OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+	OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 }
 
 UJWeatherPreset* UJWeatherWorldSubsystem::GetCurrentPreset() const
@@ -1116,6 +1121,7 @@ void UJWeatherWorldSubsystem::HandleReplicatedGlobalStateChanged(const FJWeather
 			OnWeatherPresetChanged.Broadcast(CurrentPreset);
 		}
 		OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+		OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 	}
 }
 
@@ -1129,6 +1135,7 @@ void UJWeatherWorldSubsystem::HandleReplicatedSurfaceStateChanged(const FJWeathe
 	SurfaceSimulator.SetStateImmediate(State.SurfaceState);
 	CurrentGlobalWeather.SurfaceSimState = SurfaceSimulator.GetState();
 	OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+	OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 }
 
 void UJWeatherWorldSubsystem::HandleGameStateSet(AGameStateBase* InGameState)

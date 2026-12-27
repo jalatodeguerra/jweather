@@ -21,6 +21,8 @@ void UJWeatherDaySequenceBridgeModule::InitializeModule_Implementation(UJWeather
 {
 	Super::InitializeModule_Implementation(InSubsystem);
 
+	RetryDiscoveryCooldown = 0.0f;
+
 	if (InSubsystem)
 	{
 		BindToDaySequenceSubsystem(InSubsystem->GetWorld());
@@ -40,6 +42,7 @@ void UJWeatherDaySequenceBridgeModule::DeinitializeModule_Implementation()
 	BoundDaySequenceActor.Reset();
 	BoundSunLight.Reset();
 	BoundMoonLight.Reset();
+	RetryDiscoveryCooldown = 0.0f;
 
 	if (UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem())
 	{
@@ -55,18 +58,32 @@ void UJWeatherDaySequenceBridgeModule::DeinitializeModule_Implementation()
 void UJWeatherDaySequenceBridgeModule::ApplyWeatherState_Implementation(const FJWeatherState& ResolvedState, float DeltaTime)
 {
 	(void)ResolvedState;
-	(void)DeltaTime;
 
+	const float SafeDeltaTime = FMath::Max(DeltaTime, 0.0f);
 	if (!BoundDaySequenceActor.IsValid())
 	{
-		RefreshDaySequenceBinding();
+		RetryDiscoveryCooldown -= SafeDeltaTime;
+		if (RetryDiscoveryCooldown <= 0.0f)
+		{
+			RefreshDaySequenceBinding();
+			RetryDiscoveryCooldown = (BoundDaySequenceActor.IsValid() && BoundSunLight.IsValid() && BoundMoonLight.IsValid()) ? 0.0f : 1.0f;
+		}
 	}
 	else if (!BoundSunLight.IsValid() || !BoundMoonLight.IsValid())
 	{
-		if (UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem())
+		RetryDiscoveryCooldown -= SafeDeltaTime;
+		if (RetryDiscoveryCooldown <= 0.0f)
 		{
-			ResolveDirectionalLights(Subsystem->GetWorld(), BoundDaySequenceActor.Get());
+			if (UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem())
+			{
+				ResolveDirectionalLights(Subsystem->GetWorld(), BoundDaySequenceActor.Get());
+			}
+			RetryDiscoveryCooldown = (BoundSunLight.IsValid() && BoundMoonLight.IsValid()) ? 0.0f : 1.0f;
 		}
+	}
+	else
+	{
+		RetryDiscoveryCooldown = 0.0f;
 	}
 }
 
@@ -155,6 +172,7 @@ void UJWeatherDaySequenceBridgeModule::HandleDaySequenceActorSet(ADaySequenceAct
 	BoundDaySequenceActor = NewActor;
 	BoundSunLight.Reset();
 	BoundMoonLight.Reset();
+	RetryDiscoveryCooldown = 0.0f;
 
 	if (UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem())
 	{
@@ -164,25 +182,33 @@ void UJWeatherDaySequenceBridgeModule::HandleDaySequenceActorSet(ADaySequenceAct
 
 void UJWeatherDaySequenceBridgeModule::ResolveDirectionalLights(UWorld* World, ADaySequenceActor* Actor)
 {
+	auto TryBindLight = [this](UDirectionalLightComponent* LightComp)
+	{
+		if (!IsValid(LightComp))
+		{
+			return;
+		}
+
+		const int32 AtmosIndex = LightComp->GetAtmosphereSunLightIndex();
+		if (AtmosIndex == 0 && LightComp->IsUsedAsAtmosphereSunLight() && !BoundSunLight.IsValid())
+		{
+			BoundSunLight = LightComp;
+		}
+		else if (AtmosIndex == 1 && !BoundMoonLight.IsValid())
+		{
+			// Bind moon lights with index 1 even when IsUsedAsAtmosphereSunLight() is currently disabled
+			// (common during daytime or in non-atmospheric moon setups).
+			BoundMoonLight = LightComp;
+		}
+	};
+
 	if (Actor)
 	{
 		TArray<UDirectionalLightComponent*> ActorLights;
 		Actor->GetComponents<UDirectionalLightComponent>(ActorLights);
 		for (UDirectionalLightComponent* LightComp : ActorLights)
 		{
-			if (!LightComp || !LightComp->IsUsedAsAtmosphereSunLight())
-			{
-				continue;
-			}
-
-			if (LightComp->GetAtmosphereSunLightIndex() == 0 && !BoundSunLight.IsValid())
-			{
-				BoundSunLight = LightComp;
-			}
-			else if (LightComp->GetAtmosphereSunLightIndex() == 1 && !BoundMoonLight.IsValid())
-			{
-				BoundMoonLight = LightComp;
-			}
+			TryBindLight(LightComp);
 		}
 	}
 
@@ -193,20 +219,13 @@ void UJWeatherDaySequenceBridgeModule::ResolveDirectionalLights(UWorld* World, A
 
 	for (TActorIterator<ADirectionalLight> It(World); It; ++It)
 	{
-		UDirectionalLightComponent* LightComp = Cast<UDirectionalLightComponent>(It->GetLightComponent());
-		if (!LightComp || !LightComp->IsUsedAsAtmosphereSunLight())
+		if (!IsValid(*It))
 		{
 			continue;
 		}
 
-		if (LightComp->GetAtmosphereSunLightIndex() == 0 && !BoundSunLight.IsValid())
-		{
-			BoundSunLight = LightComp;
-		}
-		else if (LightComp->GetAtmosphereSunLightIndex() == 1 && !BoundMoonLight.IsValid())
-		{
-			BoundMoonLight = LightComp;
-		}
+		UDirectionalLightComponent* LightComp = Cast<UDirectionalLightComponent>(It->GetLightComponent());
+		TryBindLight(LightComp);
 
 		if (BoundSunLight.IsValid() && BoundMoonLight.IsValid())
 		{

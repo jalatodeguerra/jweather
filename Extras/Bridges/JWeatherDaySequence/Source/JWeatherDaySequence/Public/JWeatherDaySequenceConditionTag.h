@@ -8,9 +8,9 @@
 #include "UObject/WeakObjectPtr.h"
 #include "JWeatherDaySequenceConditionTag.generated.h"
 
-class UJWeatherPreset;
 class UJWeatherWorldSubsystem;
 class UWorld;
+struct FJWeatherState;
 
 /**
  * DaySequence condition tag that evaluates true when JWeather's active preset tag matches RequiredWeatherTag.
@@ -40,12 +40,12 @@ protected:
 	virtual void SetupOnConditionValueChanged_Implementation() const override;
 
 private:
-	UFUNCTION()
-	void HandleWeatherPresetChanged(UJWeatherPreset* NewPreset) const;
-
+	void HandleWeatherStateUpdated(const FJWeatherState& ResolvedState) const;
 	void HandleWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources) const;
 	void CleanupBindings() const;
 
 	mutable TWeakObjectPtr<UJWeatherWorldSubsystem> CachedWeatherSubsystem;
+	mutable FDelegateHandle WeatherStateUpdatedHandle;
 	mutable FDelegateHandle WorldCleanupHandle;
+	mutable TOptional<bool> LastEvaluatedResult;
 };

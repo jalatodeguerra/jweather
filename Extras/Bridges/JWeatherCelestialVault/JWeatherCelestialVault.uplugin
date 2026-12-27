@@ -28,10 +28,6 @@
 			"Enabled": true
 		},
 		{
-			"Name": "JWeatherDaySequence",
-			"Enabled": true
-		},
-		{
 			"Name": "DaySequence",
 			"Enabled": true
 		},
