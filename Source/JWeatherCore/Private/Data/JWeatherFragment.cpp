@@ -360,7 +360,9 @@ void FJWeatherStylizedFragment::ResolveEffectiveCloudLayers(
 		LegacyLayer.Shading.Softness = FMath::Clamp(1.0f - CloudEdgeCrispness, 0.05f, 0.9f);
 		LegacyLayer.Shading.RimIntensity = FMath::Clamp(RimLightStrength, 0.0f, 3.0f);
 		LegacyLayer.Shading.RimColor = SunDiscColor;
-		LegacyLayer.Shading.Opacity = OptionalCloudFrag ? FMath::Clamp(OptionalCloudFrag->PaintedCloudOpacity, 0.0f, 1.0f) : 0.95f;
+		LegacyLayer.Shading.Opacity = (OptionalCloudFrag && OptionalCloudFrag->PaintedCloudOpacity > 0.01f)
+			? FMath::Clamp(OptionalCloudFrag->PaintedCloudOpacity, 0.0f, 1.0f)
+			: 0.95f;
 		OutLayers.Add(MoveTemp(LegacyLayer));
 	}
 }

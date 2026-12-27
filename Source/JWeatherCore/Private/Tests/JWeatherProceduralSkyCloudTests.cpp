@@ -752,6 +752,29 @@ bool FJWeatherProceduralPresetsAndShadersTest::RunTest(const FString& Parameters
 #endif
 	}
 
+	// Also verify V2.3 M_JWeather_VolumetricClouds (MD_Volume) loads & compiles with zero errors
+	UMaterial* VolCloudMat = LoadObject<UMaterial>(nullptr, TEXT("/JWeather/Materials/M_JWeather_VolumetricClouds.M_JWeather_VolumetricClouds"));
+	TestNotNull(TEXT("M_JWeather_VolumetricClouds.Loaded"), VolCloudMat);
+	if (VolCloudMat)
+	{
+		TestEqual(TEXT("VolumetricClouds.IsVolumeDomain"), static_cast<int32>(VolCloudMat->MaterialDomain.GetValue()), static_cast<int32>(MD_Volume));
+#if WITH_EDITOR
+		FMaterialResource* MatRes = VolCloudMat->GetMaterialResource(GMaxRHIShaderPlatform);
+		TestNotNull(TEXT("VolumetricClouds.MaterialResourceValid"), MatRes);
+		if (MatRes)
+		{
+			VolCloudMat->ForceRecompileForRendering();
+			MatRes->FinishCompilation();
+			const TArray<FString>& CompileErrors = MatRes->GetCompileErrors();
+			for (const FString& Err : CompileErrors)
+			{
+				AddError(FString::Printf(TEXT("M_JWeather_VolumetricClouds Shader Compile Error: %s"), *Err));
+			}
+			TestEqual(TEXT("VolumetricClouds.ZeroShaderCompileErrors"), CompileErrors.Num(), 0);
+		}
+#endif
+	}
+
 	return true;
 }
 
