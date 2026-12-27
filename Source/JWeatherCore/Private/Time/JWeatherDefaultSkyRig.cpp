@@ -86,6 +86,11 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 
 	VolumetricCloudComponent = CreateDefaultSubobject<UVolumetricCloudComponent>(TEXT("VolumetricCloudComponent"));
 	VolumetricCloudComponent->SetupAttachment(SceneRoot);
+	VolumetricCloudComponent->LayerBottomAltitude = 1.8f;
+	VolumetricCloudComponent->LayerHeight = 6.5f;
+	VolumetricCloudComponent->TracingStartMaxDistance = 350.0f;
+	VolumetricCloudComponent->TracingMaxDistance = 120.0f;
+	VolumetricCloudComponent->bUsePerSampleAtmosphericLightTransmittance = true;
 
 	MoonDiscComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("MoonDiscComponent"));
 	MoonDiscComponent->SetupAttachment(SceneRoot);
@@ -114,6 +119,7 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 
 	MoonDiscMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/JWeather/Materials/M_JWeather_MoonDisc.M_JWeather_MoonDisc")));
 	SkyBackdropMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/JWeather/Materials/M_JWeather_SkyBackdrop.M_JWeather_SkyBackdrop")));
+	VolumetricCloudMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/JWeather/Materials/M_JWeather_VolumetricClouds.M_JWeather_VolumetricClouds")));
 
 	SeasonalTemperatureOffsets.Add(EJWeatherSeason::Spring, 0.0f);
 	SeasonalTemperatureOffsets.Add(EJWeatherSeason::Summer, 8.0f);
@@ -442,6 +448,7 @@ void AJWeatherDefaultSkyRig::OnConstruction(const FTransform& Transform)
 	}
 
 	TimeOfDayHours = WrapTimeOfDayHours(TimeOfDayHours);
+	ApplyVolumetricCloudMaterialIfNeeded();
 	UpdateCelestialTransforms();
 	RegisterWithWeatherSubsystem();
 }
@@ -454,6 +461,7 @@ void AJWeatherDefaultSkyRig::PostRegisterAllComponents()
 		return;
 	}
 
+	ApplyVolumetricCloudMaterialIfNeeded();
 	UpdateCelestialTransforms();
 	RegisterWithWeatherSubsystem();
 }
@@ -473,6 +481,7 @@ void AJWeatherDefaultSkyRig::Destroyed()
 void AJWeatherDefaultSkyRig::BeginPlay()
 {
 	Super::BeginPlay();
+	ApplyVolumetricCloudMaterialIfNeeded();
 	UpdateCelestialTransforms();
 	RegisterWithWeatherSubsystem();
 }
@@ -570,6 +579,55 @@ void AJWeatherDefaultSkyRig::ApplySkyBackdropMaterialIfNeeded()
 	if (ResolvedMat)
 	{
 		SkyBackdropComponent->SetMaterial(0, ResolvedMat);
+	}
+}
+
+void AJWeatherDefaultSkyRig::ApplyVolumetricCloudMaterialIfNeeded()
+{
+	if (!VolumetricCloudComponent || HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+	{
+		return;
+	}
+
+	const FSoftObjectPath DesiredPath = VolumetricCloudMaterial.ToSoftObjectPath();
+	if (DesiredPath == CachedVolumetricCloudMaterialPath)
+	{
+		return;
+	}
+
+	const FSoftObjectPath PreviousCachedPath = CachedVolumetricCloudMaterialPath;
+	CachedVolumetricCloudMaterialPath = DesiredPath;
+
+	const FSoftObjectPath DefaultEngineCloudPath(TEXT("/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst.m_SimpleVolumetricCloud_Inst"));
+	UMaterialInterface* CurrentMat = VolumetricCloudComponent->GetMaterial();
+	const FSoftObjectPath CurrentMatPath = CurrentMat
+		? FSoftObjectPath(CurrentMat)
+		: VolumetricCloudComponent->Material.ToSoftObjectPath();
+
+	const bool bCanOverwrite = CurrentMatPath.IsNull()
+		|| (CurrentMatPath == DefaultEngineCloudPath)
+		|| (!PreviousCachedPath.IsNull() && CurrentMatPath == PreviousCachedPath);
+
+	if (!bCanOverwrite)
+	{
+		return;
+	}
+
+	if (DesiredPath.IsNull())
+	{
+		VolumetricCloudComponent->SetMaterial(nullptr);
+		return;
+	}
+
+	UMaterialInterface* ResolvedMat = VolumetricCloudMaterial.Get();
+	if (!ResolvedMat && FPackageName::DoesPackageExist(DesiredPath.GetLongPackageName()))
+	{
+		ResolvedMat = VolumetricCloudMaterial.LoadSynchronous();
+	}
+
+	if (ResolvedMat)
+	{
+		VolumetricCloudComponent->SetMaterial(ResolvedMat);
 	}
 }
 

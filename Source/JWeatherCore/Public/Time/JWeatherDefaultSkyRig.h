@@ -104,6 +104,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|SkyRig")
 	TSoftObjectPtr<UMaterialInterface> SkyBackdropMaterial;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|SkyRig")
+	TSoftObjectPtr<UMaterialInterface> VolumetricCloudMaterial;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Calendar")
 	bool bEnableSeasonalDeclination = true;
 
@@ -188,9 +191,11 @@ private:
 	bool IsDrivenBySkyAtmosphereModule() const;
 	void ApplyMoonDiscMaterialIfNeeded();
 	void ApplySkyBackdropMaterialIfNeeded();
+	void ApplyVolumetricCloudMaterialIfNeeded();
 	void RegisterWithWeatherSubsystem();
 	void UnregisterFromWeatherSubsystem();
 
 	FSoftObjectPath CachedMoonDiscMaterialPath;
 	FSoftObjectPath CachedSkyBackdropMaterialPath;
+	FSoftObjectPath CachedVolumetricCloudMaterialPath;
 };

@@ -691,6 +691,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	float SunElevationDegrees = 45.0f;
 	float SunHorizonFactor = 1.0f;
 	float MoonHorizonFactor = 0.0f;
+	FVector SunDirection(0.0, 0.5, 0.866);
 	FVector MoonDirection(0.0f, 0.0f, -1.0f);
 	if (TimeProvider)
 	{
@@ -699,6 +700,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 #endif
 		SunElevationDegrees = IJWeatherTimeProvider::Execute_GetSunElevationDegrees(TimeProvider);
 		SunHorizonFactor = AJWeatherDefaultSkyRig::ComputeTwilightFade(SunElevationDegrees);
+		SunDirection = IJWeatherTimeProvider::Execute_GetSunDirection(TimeProvider).GetSafeNormal();
 		MoonDirection = IJWeatherTimeProvider::Execute_GetMoonDirection(TimeProvider).GetSafeNormal();
 		const float MoonElevationDegrees = FMath::RadiansToDegrees(
 			FMath::Asin(FMath::Clamp(static_cast<float>(MoonDirection.Z), -1.0f, 1.0f)));
@@ -790,7 +792,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 		}
 
 		const float SunSize = AtmoFrag ? FMath::Clamp(AtmoFrag->SunSize, 0.2f, 5.0f) : 1.0f;
-		const float DesiredSunAngle = FMath::Clamp(0.5357f * FMath::Pow(SunSize, 1.5f), 0.15f, 8.0f);
+		const float DesiredSunAngle = FMath::Clamp(0.5357f * FMath::Pow(SunSize, 1.45f), 0.15f, 10.0f);
 		if (FMath::Abs(SunLight->LightSourceAngle - DesiredSunAngle) > 0.02f)
 		{
 			SunLight->SetLightSourceAngle(DesiredSunAngle);
@@ -817,12 +819,29 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	{
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_AtmosphereTint, AtmosphereTint);
 		MPCInstance->SetVectorParameterValue(
+			FJWeatherMPCParams::JW_SunDirection,
+			FLinearColor(static_cast<float>(SunDirection.X), static_cast<float>(SunDirection.Y), static_cast<float>(SunDirection.Z), 0.0f));
+		MPCInstance->SetScalarParameterValue(
+			FJWeatherMPCParams::JW_SunSize,
+			AtmoFrag ? FMath::Clamp(AtmoFrag->SunSize, 0.2f, 5.0f) : 1.0f);
+		MPCInstance->SetScalarParameterValue(
+			FJWeatherMPCParams::JW_MoonSize,
+			AtmoFrag ? FMath::Clamp(AtmoFrag->MoonSize, 0.2f, 5.0f) : 1.0f);
+		MPCInstance->SetVectorParameterValue(
 			FJWeatherMPCParams::JW_MoonDirection,
 			FLinearColor(static_cast<float>(MoonDirection.X), static_cast<float>(MoonDirection.Y), static_cast<float>(MoonDirection.Z), 0.0f));
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_MoonColor, MoonLightColor);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_MoonPhase, MoonPhase);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_NightFactor, NightFactor);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, Subsystem->GetAccumulatedCloudWindDrift());
+
+		if (FlashBoost > 0.0f)
+		{
+			MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_LightningFlash, FlashBoost);
+			MPCInstance->SetVectorParameterValue(
+				FJWeatherMPCParams::JW_LightningColor,
+				LightningFrag ? LightningFrag->FlashColor : FLinearColor(0.85f, 0.92f, 1.0f, 1.0f));
+		}
 
 		if (CloudFrag)
 		{

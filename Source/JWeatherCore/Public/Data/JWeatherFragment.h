@@ -134,7 +134,7 @@ struct JWEATHERCORE_API FJWeatherCloudFragment : public FJWeatherFragment
 	float StratusWeight = 0.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float PaintedCloudOpacity = 0.45f;
+	float PaintedCloudOpacity = 0.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clouds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float VolumetricCloudOpacity = 1.0f;
