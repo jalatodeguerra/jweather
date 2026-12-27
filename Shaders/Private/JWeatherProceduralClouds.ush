@@ -1,0 +1,841 @@
+// Copyright JWeather. All Rights Reserved.
+// 100% Procedural Orthogonal Cloud Engine:
+// - 9 Generation Methods (Perlin, fBm, Worley/Voronoi, Perlin-Worley, Metaballs, SDF, Mesh Displacement, Cellular Automata, Voxel Volumes)
+// - 14 Cloud Shapes (Cotton, Bubble, Classic Cumulus, Towering Cumulus, Cumulonimbus, Stratus, Stratocumulus, Altocumulus, Cirrus, Lenticular, Ribbon, Spiral, Floating Islands, Cloud Sea)
+// - 10 Cloud Shaders (Realistic, Anime, Cel Shading, Soft Toon, Flat Toon, Outlined, Rim Light, Gradient, Low Poly, Posterized)
+// - Composable Rim Light & Outline passes on top of ANY shader
+// - 3 Rendering Modes (Procedural 2D Layers, Stylized 3D, Volumetric)
+// Zero painted, hand-drawn, or brushwork textures.
+
+#pragma once
+
+#ifndef JWEATHER_PROCEDURAL_CLOUDS_USH
+#define JWEATHER_PROCEDURAL_CLOUDS_USH
+
+float JW_CloudHash31(float3 P)
+{
+	float3 H = frac(P * float3(0.1031, 0.1030, 0.0973));
+	H += dot(H, H.yxz + 33.33);
+	return frac((H.x + H.y) * H.z);
+}
+
+float3 JW_CloudHash33(float3 P)
+{
+	float3 P3 = frac(P * float3(0.1031, 0.1030, 0.0973));
+	P3 += dot(P3, P3.yxz + 33.33);
+	return frac((P3.xxy + P3.yxx) * P3.zyx);
+}
+
+float JW_CloudFade5(float T)
+{
+	return T * T * T * (T * (T * 6.0 - 15.0) + 10.0);
+}
+
+float JW_CloudPerlin3D(float3 P)
+{
+	float3 I = floor(P);
+	float3 F = frac(P);
+	float3 U = float3(JW_CloudFade5(F.x), JW_CloudFade5(F.y), JW_CloudFade5(F.z));
+
+	float3 G000 = normalize(JW_CloudHash33(I + float3(0, 0, 0)) * 2.0 - 1.0 + 1e-4);
+	float3 G100 = normalize(JW_CloudHash33(I + float3(1, 0, 0)) * 2.0 - 1.0 + 1e-4);
+	float3 G010 = normalize(JW_CloudHash33(I + float3(0, 1, 0)) * 2.0 - 1.0 + 1e-4);
+	float3 G110 = normalize(JW_CloudHash33(I + float3(1, 1, 0)) * 2.0 - 1.0 + 1e-4);
+	float3 G001 = normalize(JW_CloudHash33(I + float3(0, 0, 1)) * 2.0 - 1.0 + 1e-4);
+	float3 G101 = normalize(JW_CloudHash33(I + float3(1, 0, 1)) * 2.0 - 1.0 + 1e-4);
+	float3 G011 = normalize(JW_CloudHash33(I + float3(0, 1, 1)) * 2.0 - 1.0 + 1e-4);
+	float3 G111 = normalize(JW_CloudHash33(I + float3(1, 1, 1)) * 2.0 - 1.0 + 1e-4);
+
+	float N000 = dot(G000, F - float3(0, 0, 0));
+	float N100 = dot(G100, F - float3(1, 0, 0));
+	float N010 = dot(G010, F - float3(0, 1, 0));
+	float N110 = dot(G110, F - float3(1, 1, 0));
+	float N001 = dot(G001, F - float3(0, 0, 1));
+	float N101 = dot(G101, F - float3(1, 0, 1));
+	float N011 = dot(G011, F - float3(0, 1, 1));
+	float N111 = dot(G111, F - float3(1, 1, 1));
+
+	float NX00 = lerp(N000, N100, U.x);
+	float NX10 = lerp(N010, N110, U.x);
+	float NX01 = lerp(N001, N101, U.x);
+	float NX11 = lerp(N011, N111, U.x);
+	float NXY0 = lerp(NX00, NX10, U.y);
+	float NXY1 = lerp(NX01, NX11, U.y);
+	return saturate(lerp(NXY0, NXY1, U.z) * 0.72 + 0.5);
+}
+
+float JW_CloudFbm3D(float3 P)
+{
+	float Sum = 0.0;
+	float Amp = 0.52;
+	float Norm = 0.0;
+	float3 Q = P;
+	[loop]
+	for (int oi = 0; oi < 4; oi++)
+	{
+		Sum += JW_CloudPerlin3D(Q) * Amp;
+		Norm += Amp;
+		Q = float3(
+			Q.x * 1.62 - Q.y * 1.24 + 1.73,
+			Q.x * 1.24 + Q.y * 1.62 - 2.41,
+			Q.z * 2.03 + 3.17);
+		Amp *= 0.50;
+	}
+	return Sum / max(Norm, 1e-4);
+}
+
+float JW_CloudWorley3D(float3 P)
+{
+	float3 Cell = floor(P);
+	float3 Local = frac(P);
+	float3 BaseOff = step(0.5, Local) - 1.0;
+	float MinDistSq = 4.0;
+	[loop]
+	for (int wi = 0; wi < 8; wi++)
+	{
+		float3 Nb = BaseOff + float3((float)(wi & 1), (float)((wi >> 1) & 1), (float)(wi >> 2));
+		float3 Jitter = JW_CloudHash33(Cell + Nb);
+		float3 Diff = Nb + Jitter - Local;
+		MinDistSq = min(MinDistSq, dot(Diff, Diff));
+	}
+	return saturate(1.0 - sqrt(MinDistSq));
+}
+
+float JW_CloudSMin(float A, float B, float K)
+{
+	float SafeK = max(K, 1e-4);
+	float H = saturate(0.5 + 0.5 * (B - A) / SafeK);
+	return lerp(B, A, H) - SafeK * H * (1.0 - H);
+}
+
+float JW_CloudQuantize(float X, float NumBands, float Softness)
+{
+	float B = max(floor(NumBands + 0.5), 2.0);
+	float Scaled = saturate(X) * (B - 1.0);
+	float BaseIdx = floor(Scaled);
+	float Frac = Scaled - BaseIdx;
+	float EdgeW = clamp(Softness * 0.48, 0.004, 0.49);
+	float StepT = smoothstep(0.5 - EdgeW, 0.5 + EdgeW, Frac);
+	return saturate((BaseIdx + StepT) / max(B - 1.0, 1.0));
+}
+
+float JW_SampleSliceAtlas3D(Texture2D AtlasTex, SamplerState AtlasSampler, float3 UVW, float NumSlices)
+{
+	float2 XY = frac(UVW.xy);
+	float ZScaled = saturate(UVW.z) * (NumSlices - 1.0);
+	float Slice0 = floor(ZScaled);
+	float Slice1 = min(Slice0 + 1.0, NumSlices - 1.0);
+	float ZFrac = ZScaled - Slice0;
+
+	float2 UV0 = float2((Slice0 + clamp(XY.x, 0.02, 0.98)) / NumSlices, XY.y);
+	float2 UV1 = float2((Slice1 + clamp(XY.x, 0.02, 0.98)) / NumSlices, XY.y);
+	float S0 = Texture2DSampleLevel(AtlasTex, AtlasSampler, UV0, 0).r;
+	float S1 = Texture2DSampleLevel(AtlasTex, AtlasSampler, UV1, 0).r;
+	return lerp(S0, S1, ZFrac);
+}
+
+// -----------------------------------------------------------------------------
+// STAGE A: 9 Distinct Seamless Generation Methods (zero cell-boundary clipping!)
+// -----------------------------------------------------------------------------
+float JW_EvalGenerationMethod(
+	int GenMethod,
+	float3 P,
+	float4 ShapeA,  // Seed, Coverage, PuffCount, Size
+	float4 ShapeB,  // Roundness, Stretch, VerticalGrowth, BaseFlatness
+	float4 ShapeC,  // EdgeErosion, AltitudeKm, SeparationKm, Opacity
+	float4 ShadeB,  // RimInt, RimWidth, Deformation, Turbulence
+	float4 Motion,  // DriftX, DriftY, EvoPhase, GrowthMinusDiss
+	Texture2D CABuffer, SamplerState CABufferSampler, float CABufferValid,
+	Texture2D VoxelBuffer, SamplerState VoxelBufferSampler, float VoxelBufferValid)
+{
+	float Seed = ShapeA.x;
+	float PuffCount = clamp(ShapeA.z, 1.0, 32.0);
+	float Roundness = saturate(ShapeB.x);
+	float EdgeErosion = saturate(ShapeC.x);
+	float Deform = saturate(ShadeB.z);
+	float Turb = saturate(ShadeB.w);
+	float Evo = Motion.z;
+	float GrowthNet = Motion.w;
+
+	float3 SeedOff = float3(Seed * 0.37, Seed * 0.71, Seed * 0.19 + Evo * 0.35);
+	float PuffScale = lerp(0.70, 1.75, saturate(PuffCount / 16.0));
+	float3 SP = P * PuffScale + SeedOff;
+
+	// Subtle turbulence/deformation domain warp
+	if (Turb > 0.01 || Deform > 0.01)
+	{
+		float Wx = sin(SP.y * 1.9 + SP.z * 1.4 + Evo) * cos(SP.x * 1.7);
+		float Wy = cos(SP.x * 2.1 - SP.z * 1.3 - Evo) * sin(SP.y * 1.8);
+		SP.xy += float2(Wx, Wy) * (Turb * 0.24 + Deform * 0.28);
+	}
+
+	// 0: Perlin (smooth single-octave analytical gradient Perlin)
+	[branch] if (GenMethod == 0)
+	{
+		return JW_CloudPerlin3D(SP);
+	}
+	// 1: Fractal Noise (4-octave rotated fBm — rich fine billowing detail)
+	[branch] if (GenMethod == 1)
+	{
+		return JW_CloudFbm3D(SP * 1.08);
+	}
+	// 2 (Worley), 4 (Metaballs), 5 (SDF), 6 (Mesh Displacement):
+	// Unified single flat 8-neighbor cell loop (keeps FXC compile fast & VGPR low while keeping all 4 math models 100% distinct!)
+	[branch] if (GenMethod == 2 || GenMethod == 4 || GenMethod == 5 || GenMethod == 6)
+	{
+		float LatticeScale = (GenMethod == 2) ? 1.25 : ((GenMethod == 4) ? 0.92 : ((GenMethod == 5) ? 0.96 : 0.88));
+		float3 LP = SP * LatticeScale;
+		float3 Cell = floor(LP);
+		float3 Local = frac(LP);
+		float3 BaseOff = step(0.5, Local) - 1.0;
+
+		float WorleyMinSq = 4.0;
+		float MetaPotential = 0.0;
+		float SdfMinD = 2.0;
+		float MeshBest = 0.0;
+		float MetaR = lerp(0.58, 0.86, Roundness);
+		float MetaInvR2 = 1.0 / (MetaR * MetaR);
+		float SdfK = lerp(0.10, 0.34, Roundness);
+
+		[loop]
+		for (int ci = 0; ci < 8; ci++)
+		{
+			float3 Nb = BaseOff + float3((float)(ci & 1), (float)((ci >> 1) & 1), (float)(ci >> 2));
+			float3 NbCell = Cell + Nb;
+			float3 H3 = JW_CloudHash33(NbCell);
+
+			if (GenMethod == 2)
+			{
+				float3 Diff = Nb + H3 - Local;
+				WorleyMinSq = min(WorleyMinSq, dot(Diff, Diff));
+			}
+			else
+			{
+				float Cluster = JW_CloudHash31(floor(NbCell * 0.5) + Seed * 0.13) * 0.65 + H3.x * 0.35;
+				float3 Center = Nb + 0.16 + H3 * 0.68;
+				float3 Diff = Local - Center;
+				float DistSq = dot(Diff, Diff);
+
+				if (GenMethod == 4)
+				{
+					// Metaballs: Wyvill C2 smooth polynomial potential field
+					float Weight = smoothstep(0.24, 0.78, Cluster) * lerp(0.65, 1.35, H3.z);
+					float Q = saturate(1.0 - DistSq * MetaInvR2);
+					MetaPotential += Weight * Q * Q * Q;
+				}
+				else if (GenMethod == 5)
+				{
+					// Signed Distance Fields: smooth-min union of sculpted spheres
+					float Rad = lerp(0.16, 0.56, smoothstep(0.22, 0.78, Cluster)) * lerp(0.75, 1.15, Roundness);
+					float SphereD = sqrt(max(DistSq, 1e-6)) - Rad;
+					SdfMinD = JW_CloudSMin(SdfMinD, SphereD, SdfK);
+				}
+				else
+				{
+					// Mesh Displacement: cohesive polyhedral facet direction + smooth continuous low-frequency displacement (zero spiky shards!)
+					float Len = sqrt(max(DistSq, 1e-6));
+					float3 Dir = Diff / Len;
+					float3 QDir = normalize(floor(Dir * 4.0 + 0.5) / 4.0 + 1e-4);
+					float SmoothDisp = sin(QDir.x * 3.1 + NbCell.x * 1.7) * cos(QDir.y * 2.9 + NbCell.y * 2.3) * 0.5
+						+ sin(QDir.z * 3.5 + NbCell.z * 1.3) * 0.5;
+					float FacetDisp = SmoothDisp * (0.14 + Deform * 0.16);
+					float TargetR = lerp(0.32, 0.64, smoothstep(0.18, 0.76, Cluster)) + FacetDisp;
+					float Val = saturate(1.0 - (Len / max(TargetR, 0.14)) * 0.82);
+					MeshBest = max(MeshBest, Val);
+				}
+			}
+		}
+
+		if (GenMethod == 2)
+		{
+			float W = saturate(1.0 - sqrt(WorleyMinSq));
+			return pow(max(W, 1e-4), lerp(1.30, 0.62, Roundness));
+		}
+		if (GenMethod == 4)
+		{
+			return saturate(MetaPotential * 0.98);
+		}
+		if (GenMethod == 5)
+		{
+			float ErodedD = SdfMinD + (JW_CloudPerlin3D(LP * 3.0) - 0.5) * EdgeErosion * 0.18;
+			return saturate(0.54 - ErodedD * 1.95);
+		}
+		return MeshBest;
+	}
+	// 3: Perlin-Worley (Schneider/Nubis sculpted cumulus basis)
+	[branch] if (GenMethod == 3)
+	{
+		float Perl = JW_CloudFbm3D(SP);
+		float Worl = JW_CloudWorley3D(SP * 1.65);
+		return saturate((Perl - (1.0 - Worl) * 0.42) / 0.58);
+	}
+	// 7: Cellular Automata (live CPU 3D Dobashi CA formation/dissipation buffer + procedural lattice fallback)
+	[branch] if (GenMethod == 7)
+	{
+		[branch] if (CABufferValid > 0.5)
+		{
+			float3 UVW = float3(P.x * 0.24 + Seed * 0.07, P.y * 0.24 + Seed * 0.11, saturate(P.z));
+			float RawCA = JW_SampleSliceAtlas3D(CABuffer, CABufferSampler, UVW, 8.0);
+			// Sharpen organic cellular cluster contrast so sky gaps remain crisp
+			return saturate((RawCA - 0.18) * 1.45);
+		}
+		float3 GridP = SP * 3.6;
+		float3 G = floor(GridP);
+		float Neighbors = 0.0;
+		[loop]
+		for (int dy = -1; dy <= 1; dy++)
+		{
+			[loop]
+			for (int dx = -1; dx <= 1; dx++)
+			{
+				float CVal = JW_CloudHash31(G + float3(dx, dy, 0.0));
+				Neighbors += step(CVal, saturate(0.46 + GrowthNet * 0.18));
+			}
+		}
+		return saturate((Neighbors - 2.6) / 5.2);
+	}
+	// 8: Voxel Volumes (real discrete 3D voxelized cubic lattice with crisp texel-snapped slice sampling — zero oversized slabs!)
+	[branch] if (VoxelBufferValid > 0.5)
+	{
+		float3 UVW = float3(P.x * 0.68 + Seed * 0.07, P.y * 0.68 + Seed * 0.11, saturate(P.z));
+		float2 XY = frac(UVW.xy);
+		// Snap to exact 24x24 discrete voxel cell centers inside each Z-slice so voxel cubes are crisp with zero slice bleed
+		float2 SnapXY = (floor(XY * 24.0) + 0.5) / 24.0;
+		float SliceIdx = floor(saturate(UVW.z) * 11.999);
+		float2 AtlasUV = float2((SliceIdx + SnapXY.x) / 12.0, SnapXY.y);
+		return Texture2DSampleLevel(VoxelBuffer, VoxelBufferSampler, AtlasUV, 0).r;
+	}
+	float VoxelRes = 4.5;
+	float3 QP = floor(SP * VoxelRes) / VoxelRes;
+	float RawVox = JW_CloudPerlin3D(QP);
+	return (RawVox > 0.56) ? 1.0 : ((RawVox > 0.42) ? 0.56 : 0.0);
+}
+
+// -----------------------------------------------------------------------------
+// STAGE B: 14 Distinct Cloud Shape Envelopes (orthogonal to Generation & Shading)
+// -----------------------------------------------------------------------------
+float JW_EvalCloudShapeDensity(
+	int ShapeId,
+	int GenMethod,
+	float3 P,
+	float H,
+	float4 ShapeA,
+	float4 ShapeB,
+	float4 ShapeC,
+	float4 ShadeB,
+	float4 Motion,
+	Texture2D CABuffer, SamplerState CABufferSampler, float CABufferValid,
+	Texture2D VoxelBuffer, SamplerState VoxelBufferSampler, float VoxelBufferValid)
+{
+	float Seed = ShapeA.x;
+	float Coverage = saturate(ShapeA.y + Motion.w * 0.10);
+	float InvSize = 1.0 / max(ShapeA.w, 0.15);
+	float Roundness = saturate(ShapeB.x);
+	float Stretch = clamp(ShapeB.y, 0.2, 5.0);
+	float VertGrowth = clamp(ShapeB.z, 0.05, 2.0);
+	float BaseFlat = saturate(ShapeB.w);
+	float EdgeErosion = saturate(ShapeC.x);
+
+	float3 ShapedP = float3(P.x * InvSize / Stretch, P.y * InvSize, H);
+	float HeightProfile = smoothstep(0.0, lerp(0.28, 0.05, BaseFlat), H)
+		* (1.0 - smoothstep(clamp(0.45 + VertGrowth * 0.28, 0.48, 0.96), 1.0, H));
+	float ShapeMask = 1.0;
+
+	// 0: Cotton — cozy clustered billowing cotton-ball tufts (soft scalloped edges, plump clusters)
+	[branch] if (ShapeId == 0)
+	{
+		float SoftDome = smoothstep(0.0, 0.26, H) * (1.0 - smoothstep(0.62, 1.0, H));
+		HeightProfile = lerp(HeightProfile, SoftDome, 0.70);
+		ShapedP.xy *= 1.38;
+		float CottonBillow = JW_CloudWorley3D(ShapedP * 1.45 + Seed * 0.2);
+		float CottonCluster = JW_CloudPerlin3D(ShapedP * 0.55 + 4.1);
+		ShapeMask = (0.55 + 0.65 * CottonBillow) * smoothstep(0.28, 0.76, CottonCluster) * 1.25;
+	}
+	// 1: Bubble — unmistakable round bulbous overlapping cartoon spheres/domes!
+	else [branch] if (ShapeId == 1)
+	{
+		float Dome = sqrt(saturate(1.0 - pow(H * 2.0 - 1.0, 2.0)));
+		HeightProfile = pow(max(Dome, 1e-4), lerp(0.75, 0.40, Roundness));
+		ShapedP.xy *= 0.92;
+		float Bubbles = JW_CloudWorley3D(ShapedP * 1.18 + float3(Seed * 0.31, Seed * 0.17, 0.0));
+		ShapeMask = 0.52 + 0.88 * smoothstep(0.10, 0.72, Bubbles);
+	}
+	// 2: Classic Cumulus — flat horizontal base, sculpted cauliflower tops, distinct isolated clouds
+	else [branch] if (ShapeId == 2)
+	{
+		ShapedP.xy *= 0.95;
+		HeightProfile = smoothstep(0.0, lerp(0.15, 0.04, BaseFlat), H)
+			* (1.0 - smoothstep(0.55, 0.92, H));
+		float Iso = JW_CloudPerlin3D(ShapedP * 0.52 + float3(1.3, 2.7, 0.0));
+		ShapeMask = smoothstep(0.26, 0.74, Iso) * 1.22;
+	}
+	// 3: Towering Cumulus — steep dramatic vertical turrets reaching tall into the sky
+	else [branch] if (ShapeId == 3)
+	{
+		float Pinch = lerp(0.82, 1.85, pow(H, 1.15));
+		ShapedP.xy *= Pinch;
+		HeightProfile = smoothstep(0.0, 0.06, H) * (1.0 - smoothstep(0.88, 1.0, H));
+		float Turret = JW_CloudWorley3D(float3(ShapedP.xy * 0.92, H * 1.6) + Seed * 0.17);
+		ShapeMask = smoothstep(0.22, 0.78, Turret) * (0.95 + 0.45 * H);
+	}
+	// 4: Cumulonimbus — dark heavy broad base, vertical storm shaft + sweeping wide flat anvil top!
+	else [branch] if (ShapeId == 4)
+	{
+		float AnvilFlare = smoothstep(0.64, 0.88, H);
+		float WaistPinch = lerp(1.35, 0.46, AnvilFlare) * lerp(0.85, 1.15, smoothstep(0.0, 0.45, H) * (1.0 - AnvilFlare));
+		ShapedP.xy *= WaistPinch;
+		HeightProfile = smoothstep(0.0, 0.05, H) * (1.0 - smoothstep(0.92, 1.0, H));
+		ShapeMask = lerp(1.05, 1.48, AnvilFlare);
+	}
+	// 5: Stratus — broad horizontally uniform misty low cloud blanket
+	else [branch] if (ShapeId == 5)
+	{
+		ShapedP.xy *= 0.34;
+		HeightProfile = smoothstep(0.12, 0.30, H) * (1.0 - smoothstep(0.42, 0.65, H));
+		ShapeMask = 1.24;
+	}
+	// 6: Stratocumulus — distinct rolling parallel lumpy cloud streets with bright blue sky lanes
+	else [branch] if (ShapeId == 6)
+	{
+		ShapedP.xy *= 0.82;
+		HeightProfile = smoothstep(0.06, 0.24, H) * (1.0 - smoothstep(0.46, 0.72, H));
+		float Rolls = sin(ShapedP.y * 3.8 + JW_CloudPerlin3D(ShapedP * 0.8) * 2.4) * 0.5 + 0.5;
+		ShapeMask = lerp(0.18, 1.38, smoothstep(0.18, 0.82, Rolls));
+	}
+	// 7: Altocumulus — organic domain-warped multi-scale dappled mackerel cloudlets (zero regular repeating rows!)
+	else [branch] if (ShapeId == 7)
+	{
+		float2 AP = ShapedP.xy * 1.85;
+		float W1 = JW_CloudPerlin3D(float3(AP * 0.42 + float2(Seed * 0.23, 1.7), 0.4));
+		float W2 = JW_CloudPerlin3D(float3(AP * 0.42 + float2(5.3, Seed * 0.31), 0.7));
+		float2 Warped = AP + (float2(W1, W2) - 0.5) * 2.15;
+		// Irregular cellular pufflets grouped into loose undulating organic patches
+		float Pufflets = JW_CloudWorley3D(float3(Warped * 1.15, H * 0.85) + Seed * 0.17);
+		float PatchGroup = JW_CloudPerlin3D(float3(Warped * 0.32 + float2(2.4, -1.8), 0.3));
+		float Undulation = sin((Warped.x * 0.72 + Warped.y * 0.54) * 1.85 + W1 * 4.2) * 0.5 + 0.5;
+		ShapedP.xy = Warped * 0.85;
+		HeightProfile = smoothstep(0.16, 0.36, H) * (1.0 - smoothstep(0.56, 0.78, H));
+		ShapeMask = smoothstep(0.16, 0.78, Pufflets) * lerp(0.38, 1.48, smoothstep(0.24, 0.78, PatchGroup * 0.65 + Undulation * 0.35));
+	}
+	// 8: Cirrus — delicate luminous sweeping high-altitude wind-combed feathery filaments & wispy patches!
+	else [branch] if (ShapeId == 8)
+	{
+		float2 CP = ShapedP.xy;
+		float Curl = sin(CP.x * 0.85 + Seed * 0.5) * 0.65 + cos(CP.x * 0.38 - Seed * 0.3) * 0.45;
+		ShapedP.x = CP.x * 0.28;
+		ShapedP.y = (CP.y + Curl) * 2.35;
+		HeightProfile = smoothstep(0.18, 0.44, H) * (1.0 - smoothstep(0.56, 0.86, H));
+		float PatchMask = smoothstep(0.30, 0.72, JW_CloudPerlin3D(float3(CP * 0.38, 0.5) + Seed * 0.19));
+		float Wisps = abs(sin(ShapedP.y * 1.9 + JW_CloudFbm3D(float3(ShapedP.xy * 0.75, 0.5)) * 3.0));
+		ShapeMask = pow(smoothstep(0.42, 0.96, Wisps), 1.45) * PatchMask * 1.52;
+	}
+	// 9: Lenticular — iconic smooth aerodynamic stacked saucer/lens standing wave discs!
+	else [branch] if (ShapeId == 9)
+	{
+		float2 CellP = frac(ShapedP.xy * 0.42 + 0.5) - 0.5;
+		float EllipR = length(float2(CellP.x * 1.15, CellP.y * 2.55));
+		float Lens = 1.0 - smoothstep(0.14, 0.44, EllipR);
+		float Stack = 0.55 + 0.45 * abs(sin(H * 3.14159265 * 3.0));
+		HeightProfile = smoothstep(0.08, 0.30, H) * (1.0 - smoothstep(0.70, 0.94, H)) * Stack;
+		ShapeMask = Lens * 1.55;
+	}
+	// 10: Ribbon — long sweeping sinuous serpentine sky ribbons/streamers!
+	else [branch] if (ShapeId == 10)
+	{
+		float RibbonCenter = sin(ShapedP.x * 0.88 + Seed * 0.4) * 1.35 + cos(ShapedP.x * 0.38) * 0.65;
+		float Dist = abs(frac((ShapedP.y - RibbonCenter) * 0.32 + 0.5) - 0.5) * 3.125;
+		ShapeMask = (1.0 - smoothstep(0.16, 0.72, Dist)) * 1.52;
+		HeightProfile = smoothstep(0.14, 0.38, H) * (1.0 - smoothstep(0.62, 0.88, H));
+	}
+	// 11: Spiral — unmistakable swirling cyclonic vortex arms centered in front of the viewer!
+	else [branch] if (ShapeId == 11)
+	{
+		// Center the vortex in the upper-mid sky ahead of the camera
+		float2 SP2 = (ShapedP.xy - float2(1.45, 0.40)) * 0.82;
+		float R = length(SP2);
+		float Ang = atan2(SP2.y, SP2.x + 1e-5);
+		float Arm = sin(Ang * 3.0 + R * 3.8 + Seed) * 0.5 + 0.5;
+		float Eye = smoothstep(0.24, 0.72, R);
+		float OuterFalloff = 1.0 - smoothstep(2.6, 5.5, R) * 0.35;
+		ShapeMask = lerp(0.06, 1.50, smoothstep(0.24, 0.84, Arm)) * Eye * OuterFalloff;
+		HeightProfile = smoothstep(0.08, 0.30, H) * (1.0 - smoothstep(0.72, 0.96, H));
+	}
+	// 12: Floating Islands — cohesive flat-topped terraced sky-island mesas with solid tapered undersides (zero detached slice plates!)
+	else [branch] if (ShapeId == 12)
+	{
+		float TopFlat = 1.0 - smoothstep(0.68, 0.80, H);
+		float Taper = lerp(1.38, 0.84, smoothstep(0.0, 0.68, H));
+		ShapedP.xy *= Taper;
+		float IslandCells = JW_CloudWorley3D(float3(ShapedP.xy * 0.78, 0.25) + Seed * 0.19);
+		HeightProfile = smoothstep(0.08, 0.42, H) * TopFlat;
+		ShapeMask = smoothstep(0.26, 0.74, IslandCells) * 1.42;
+	}
+	// 13: Cloud Sea — sweeping ocean-like billowing sea of clouds with wave swells to the horizon!
+	else [branch] if (ShapeId == 13)
+	{
+		ShapedP.xy *= 0.82;
+		float Swell = sin(ShapedP.x * 1.9 + cos(ShapedP.y * 1.5 + Seed * 0.3) * 1.4) * 0.5 + 0.5;
+		HeightProfile = 1.0 - smoothstep(0.28 + Swell * 0.38, 0.86, H);
+		ShapeMask = lerp(0.76, 1.38, Swell);
+	}
+
+	float GenVal = JW_EvalGenerationMethod(
+		GenMethod, ShapedP, ShapeA, ShapeB, ShapeC, ShadeB, Motion,
+		CABuffer, CABufferSampler, CABufferValid,
+		VoxelBuffer, VoxelBufferSampler, VoxelBufferValid);
+
+	float Thresh = lerp(0.82, 0.18, Coverage);
+	float Raw = (GenVal * ShapeMask - Thresh) / max(1.0 - Thresh, 0.15);
+	// Edge erosion (gentle for Bubble/Lenticular when EdgeErosion is low for ultra-clean silhouettes)
+	float ErosionNoise = (EdgeErosion > 0.01) ? JW_CloudPerlin3D(ShapedP * 3.6 + Seed * 0.13) : 0.5;
+	float Eroded = Raw - EdgeErosion * 0.24 * (1.0 - ErosionNoise);
+	return saturate(Eroded * HeightProfile * 1.38);
+}
+
+// -----------------------------------------------------------------------------
+// STAGE C + D: 3 Rendering Modes + 10 Orthogonal Cloud Shaders + Composable Rim & Outline
+// -----------------------------------------------------------------------------
+float4 JW_EvalProceduralCloudLayer(
+	float3 Ray,
+	float3 SunDir,
+	float3 MoonDir,
+	float NightFactor,
+	float Storminess,
+	float LightningFlash,
+	float3 LightningColor,
+	float RenderModeF,
+	float4 Meta,    // Enabled, ShapeId, ShaderId, GenMethodId
+	float4 ShapeA,  // Seed, Coverage, PuffCount, Size
+	float4 ShapeB,  // Roundness, Stretch, VerticalGrowth, BaseFlatness
+	float4 ShapeC,  // EdgeErosion, AltitudeKm, SeparationKm, Opacity
+	float4 ShadeA,  // Bands, Softness, SelfShadowStrength, OutlineWidth
+	float4 ShadeB,  // RimIntensity, RimWidth, Deformation, Turbulence
+	float4 Motion,  // DriftX, DriftY, EvoPhase, GrowthMinusDiss
+	float4 ColLit,
+	float4 ColMid,
+	float4 ColShad,
+	float4 ColOut,
+	float4 ColRim,
+	Texture2D CABuffer, SamplerState CABufferSampler, float CABufferValid,
+	Texture2D VoxelBuffer, SamplerState VoxelBufferSampler, float VoxelBufferValid)
+{
+	[branch] if (Meta.x < 0.5 || ShapeC.w <= 0.001)
+	{
+		return float4(0.0, 0.0, 0.0, 0.0);
+	}
+
+	float RayLen = length(Ray);
+	float3 D = (RayLen > 1e-5) ? (Ray / RayLen) : float3(0.0, 0.0, 1.0);
+	int ShapeId = (int)floor(Meta.y + 0.5);
+	int ShaderId = (int)floor(Meta.z + 0.5);
+	int GenMethod = (int)floor(Meta.w + 0.5);
+	int RenderMode = (int)floor(RenderModeF + 0.5);
+
+	float MinElev = (ShapeId == 13) ? -0.01 : 0.015;
+	if (D.z <= MinElev)
+	{
+		return float4(0.0, 0.0, 0.0, 0.0);
+	}
+
+	float SLen = length(SunDir);
+	float3 S = (SLen > 1e-4) ? (SunDir / SLen) : float3(0.0, 0.5, 0.866);
+	float MLen = length(MoonDir);
+	float3 M = (MLen > 1e-4) ? (MoonDir / MLen) : float3(0.0, 0.0, 1.0);
+	float Night = saturate(NightFactor);
+	float3 KeyDir = normalize(lerp(S, M, Night) + 1e-5);
+	float KeyDot = saturate(dot(D, KeyDir));
+
+	float AltKm = max(ShapeC.y, 0.25);
+	float SepKm = max(ShapeC.z, 0.15);
+	float SelfShadow = max(ShadeA.z, 0.0);
+
+	// True Earth-curved spherical cloud shell intersection (ZERO horizon division-by-zero, ZERO vertical curtain streaking!)
+	float RPlanet = 6360.0;
+	float ShellAlt = max(AltKm * 2.8, 1.6);
+	float BTerm = RPlanet * max(D.z, 0.0);
+	float ShellDist = sqrt(BTerm * BTerm + 2.0 * RPlanet * ShellAlt + ShellAlt * ShellAlt) - BTerm;
+	float2 PlaneXY = D.xy * (ShellDist * 0.082) + Motion.xy;
+
+	float AccumAlpha = 0.0;
+	float SunLight = 0.5;
+	float HeightGrad = 0.5;
+	float3 Normal3D = float3(0.0, 0.0, 1.0);
+	float EdgeGradMag = 0.0;
+
+	// Unified 2-call-site raymarcher serving all 3 distinct Rendering Modes:
+	//   Mode 0 (Procedural 2D Layers): 1 crisp plane slice + 1 shadow offset sample
+	//   Mode 1 (Stylized 3D):          8 sculpted 3D parallax slices + 2 shadow steps + rich sculpted depth
+	//   Mode 2 (Volumetric):          14 silky Beer-Lambert slices (zero salt-and-pepper grain) + 3 shadow steps + dual-lobe HG + powder multi-scatter
+	int NumViewSteps = (RenderMode == 0) ? 1 : ((RenderMode == 1) ? 8 : 14);
+	int NumLightSteps = (RenderMode == 0) ? 1 : ((RenderMode == 1) ? 2 : 3);
+	float ParallaxSpread = (RenderMode == 0) ? 0.0 : ((RenderMode == 1) ? clamp(SepKm * 0.22, 0.06, 0.52) : clamp(SepKm * 0.30, 0.10, 0.72));
+
+	// Dual-lobe Henyey-Greenstein phase for Volumetric mode
+	float CosTheta = dot(D, KeyDir);
+	float G1 = 0.60;
+	float G2 = -0.25;
+	float HG1 = (1.0 - G1 * G1) / (4.0 * 3.14159265 * pow(max(1.0 + G1 * G1 - 2.0 * G1 * CosTheta, 0.05), 1.5));
+	float HG2 = (1.0 - G2 * G2) / (4.0 * 3.14159265 * pow(max(1.0 + G2 * G2 - 2.0 * G2 * CosTheta, 0.05), 1.5));
+	float VolPhase = clamp(lerp(HG2, HG1, 0.70) * 3.4, 0.38, 1.95);
+
+	float Trans = 1.0;
+	float WeightedLight = 0.0;
+	float WeightedH = 0.0;
+	float WeightSum = 0.0;
+
+	[loop]
+	for (int si = 0; si < NumViewSteps; si++)
+	{
+		float H = (RenderMode == 0) ? 0.48 : (((float)si + 0.5) / (float)NumViewSteps);
+		float2 SliceXY = PlaneXY * (1.0 + (H - 0.38) * ParallaxSpread);
+		float3 SP = float3(SliceXY, H);
+		float Dens = JW_EvalCloudShapeDensity(
+			ShapeId, GenMethod, SP, H, ShapeA, ShapeB, ShapeC, ShadeB, Motion,
+			CABuffer, CABufferSampler, CABufferValid, VoxelBuffer, VoxelBufferSampler, VoxelBufferValid);
+
+		[branch] if (Dens > 0.004)
+		{
+			float LightDepth = 0.0;
+			[loop]
+			for (int li = 1; li <= NumLightSteps; li++)
+			{
+				float Lt = (RenderMode == 0) ? 0.28 : ((RenderMode == 1) ? ((float)li * 0.24) : ((float)li * 0.18));
+				float LH = saturate(H + Lt * 0.45);
+				float LSample = JW_EvalCloudShapeDensity(
+					ShapeId, GenMethod, SP + float3(KeyDir.xy * Lt, Lt * 0.36), LH, ShapeA, ShapeB, ShapeC, ShadeB, Motion,
+					CABuffer, CABufferSampler, CABufferValid, VoxelBuffer, VoxelBufferSampler, VoxelBufferValid);
+				LightDepth += LSample * ((RenderMode == 1 && li == 2) ? 0.75 : 1.0);
+			}
+
+			float StepLight = 0.5;
+			float StepA = Dens;
+			if (RenderMode == 0)
+			{
+				// Lightweight 2D planar lighting
+				StepLight = saturate(1.0 - LightDepth * SelfShadow * 0.95 + Dens * 0.20 + KeyDot * 0.16);
+				StepA = saturate(Dens * 1.18);
+			}
+			else if (RenderMode == 1)
+			{
+				// Sculpted Stylized 3D volume (balanced per-slice extinction so coverage stays crisp & sculpted!)
+				float ScaledDepth = LightDepth * (0.95 + SelfShadow * 1.15);
+				StepLight = saturate(exp(-ScaledDepth) * 0.72 + H * 0.34 + KeyDot * 0.10 - (1.0 - H) * 0.14);
+				StepA = 1.0 - exp(-Dens * 0.44);
+			}
+			else
+			{
+				// Silky Volumetric Beer-Lambert + Powder + Multi-Scattering (zero grain!)
+				float Beer = exp(-LightDepth * (0.85 + SelfShadow * 1.25));
+				float MultiScatter = exp(-LightDepth * 0.26) * 0.38;
+				float Powder = 1.0 - exp(-Dens * 3.2);
+				StepLight = saturate((Beer * (0.50 + 0.50 * Powder) + MultiScatter) * VolPhase * 0.65 + H * 0.22);
+				StepA = 1.0 - exp(-Dens * 0.25);
+			}
+
+			float W = Trans * StepA;
+			WeightedLight += StepLight * W;
+			WeightedH += ((RenderMode == 0) ? saturate(Dens * 0.85 + 0.15) : H) * W;
+			WeightSum += W;
+			Trans *= (1.0 - StepA);
+			if (Trans < 0.02) { break; }
+		}
+	}
+
+	AccumAlpha = 1.0 - Trans;
+	SunLight = (WeightSum > 1e-4) ? saturate(WeightedLight / WeightSum) : 0.5;
+	HeightGrad = (WeightSum > 1e-4) ? saturate(WeightedH / WeightSum) : 0.5;
+
+	// Fast hardware screen-space derivatives for sculpted 3D normals, Low Poly facets, Voxel cube faces, and crease outlines
+	float DxA = ddx(AccumAlpha) * 26.0;
+	float DyA = ddy(AccumAlpha) * 26.0;
+	EdgeGradMag = length(float2(DxA, DyA));
+	float3 UpRefN = (abs(D.z) > 0.95) ? float3(1.0, 0.0, 0.0) : float3(0.0, 0.0, 1.0);
+	float3 TangR = normalize(cross(UpRefN, D));
+	float3 TangU = normalize(cross(D, TangR));
+	Normal3D = normalize(-TangR * DxA - TangU * DyA + float3(0.0, 0.0, 0.62 + HeightGrad * 0.58) - D * 0.22);
+
+	// Snap orthogonal voxel cube-face normals when VoxelVolumes generation is active
+	if (GenMethod == 8)
+	{
+		float3 AbsN = abs(Normal3D);
+		if (AbsN.x >= AbsN.y && AbsN.x >= AbsN.z) { Normal3D = float3(sign(Normal3D.x), 0.0, 0.0); }
+		else if (AbsN.y >= AbsN.z) { Normal3D = float3(0.0, sign(Normal3D.y), 0.0); }
+		else { Normal3D = float3(0.0, 0.0, sign(Normal3D.z)); }
+		SunLight = saturate(SunLight * 0.45 + saturate(dot(Normal3D, KeyDir) * 0.65 + 0.35) * 0.55);
+	}
+
+	if (AccumAlpha <= 0.002)
+	{
+		return float4(0.0, 0.0, 0.0, 0.0);
+	}
+
+	// ---- Time-of-Day & Weather Color Adaptation (coherent across all 10 shaders!) ----
+	float SunsetW = saturate(1.0 - abs(S.z - 0.11) * 3.2) * saturate(S.z * 6.0 + 0.45) * (1.0 - Night);
+	float Storm = saturate(Storminess);
+	float NightScale = lerp(1.0, 0.34, Night);
+
+	float3 LitCol = lerp(ColLit.rgb, ColLit.rgb * float3(1.12, 0.72, 0.42), SunsetW * 0.80) * NightScale;
+	float3 MidCol = lerp(ColMid.rgb, lerp(ColMid.rgb, float3(0.92, 0.46, 0.54), 0.72), SunsetW * 0.80) * NightScale;
+	float3 ShadCol = lerp(ColShad.rgb, lerp(ColShad.rgb, float3(0.26, 0.16, 0.44), 0.72), SunsetW * 0.80) * NightScale;
+	float3 RimCol = lerp(ColRim.rgb, float3(1.0, 0.64, 0.28), SunsetW * 0.82) * lerp(1.0, 0.55, Night);
+
+	float3 StormLit = lerp(float3(0.62, 0.68, 0.80), float3(0.16, 0.22, 0.36), Night);
+	float3 StormMid = lerp(float3(0.28, 0.34, 0.46), float3(0.08, 0.10, 0.20), Night);
+	float3 StormShad = lerp(float3(0.08, 0.10, 0.19), float3(0.02, 0.03, 0.08), Night);
+	LitCol = lerp(LitCol, StormLit, Storm * 0.60);
+	MidCol = lerp(MidCol, StormMid, Storm * 0.68);
+	ShadCol = lerp(ShadCol, StormShad, Storm * 0.76);
+
+	float Bands = clamp(ShadeA.x, 1.0, 12.0);
+	float Soft = saturate(ShadeA.y);
+	float3 RGB = LitCol;
+	float OutAlpha = AccumAlpha;
+
+	// ---- STAGE D: 10 Unmistakably Distinct Procedural Cloud Shaders ----
+	// 0: Realistic — continuous physical scattering, natural neutral white-to-slate tones & soft wispy edges
+	if (ShaderId == 0)
+	{
+		float T = saturate(SunLight * 0.82 + HeightGrad * 0.18);
+		float3 NatLit = lerp(LitCol, float3(0.97, 0.98, 1.00) * NightScale, 0.35 * (1.0 - SunsetW));
+		float3 NatMid = lerp(MidCol, float3(0.76, 0.80, 0.85) * NightScale, 0.35 * (1.0 - SunsetW));
+		float3 NatShad = lerp(ShadCol, float3(0.42, 0.47, 0.56) * NightScale, 0.35 * (1.0 - SunsetW));
+		RGB = (T < 0.5) ? lerp(NatShad, NatMid, T * 2.0) : lerp(NatMid, NatLit, (T - 0.5) * 2.0);
+		OutAlpha = saturate(AccumAlpha * 1.15);
+	}
+	// 1: Anime — Makoto Shinkai sculpted 3-tone: warm sunlit cream crests, bright azure-tinted midtones, rich cobalt-violet underbellies
+	else if (ShaderId == 1)
+	{
+		float ShadowToMid = smoothstep(0.24 - Soft * 0.08, 0.44 + Soft * 0.10, SunLight);
+		float MidToLit = smoothstep(0.56 - Soft * 0.08, 0.76 + Soft * 0.10, SunLight);
+		float CrestPop = smoothstep(0.72, 0.94, SunLight * 0.72 + HeightGrad * 0.38);
+		float3 AnimeShad = lerp(ShadCol, ShadCol * float3(0.78, 0.84, 1.18), 0.45);
+		RGB = lerp(lerp(AnimeShad, MidCol, ShadowToMid), LitCol * float3(1.10, 1.08, 1.02), MidToLit);
+		RGB += LitCol * (CrestPop * 0.24);
+		float EdgeW = lerp(0.025, 0.18, Soft);
+		OutAlpha = smoothstep(0.20 - EdgeW * 0.5, 0.24 + EdgeW, AccumAlpha);
+	}
+	// 2: Cel Shading — crisp hard-stepped multi-band cel lighting across Shadow -> Midtone -> Highlight
+	else if (ShaderId == 2)
+	{
+		float Q = JW_CloudQuantize(SunLight, max(Bands, 3.0), Soft * 0.18);
+		float3 DeepShad = ShadCol * 0.76;
+		RGB = (Q < 0.5) ? lerp(DeepShad, MidCol, Q * 2.0) : lerp(MidCol, LitCol * 1.06, (Q - 0.5) * 2.0);
+		float EdgeW = lerp(0.010, 0.08, Soft);
+		OutAlpha = smoothstep(0.24 - EdgeW, 0.24 + EdgeW, AccumAlpha);
+	}
+	// 3: Soft Toon — velvety pastel wrapped diffuse lighting with dreamy wide gentle toon bands
+	else if (ShaderId == 3)
+	{
+		float WrapN = saturate(dot(Normal3D, KeyDir) * 0.5 + 0.5);
+		float SoftL = saturate(SunLight * 0.68 + WrapN * 0.32);
+		float Q = JW_CloudQuantize(SoftL, max(Bands, 2.0), clamp(Soft * 0.70 + 0.38, 0.38, 0.95));
+		float3 PastelShad = lerp(ShadCol, float3(0.68, 0.78, 0.96) * NightScale, 0.42);
+		float3 PastelLit = lerp(LitCol, float3(1.0, 0.97, 0.92) * NightScale, 0.35);
+		RGB = ((Q < 0.5) ? lerp(PastelShad, MidCol, Q * 2.0) : lerp(MidCol, PastelLit, (Q - 0.5) * 2.0)) * 1.06;
+		OutAlpha = smoothstep(0.10, 0.46 + Soft * 0.22, AccumAlpha);
+	}
+	// 4: Flat Toon — bold 2-tone graphic flat poster cutout with crisp razor-clean silhouette
+	else if (ShaderId == 4)
+	{
+		float FlatStep = smoothstep(0.45 - Soft * 0.03, 0.48 + Soft * 0.03, SunLight);
+		RGB = lerp(ShadCol * 0.90, LitCol * 1.04, FlatStep);
+		float EdgeW = lerp(0.006, 0.030, Soft);
+		OutAlpha = smoothstep(0.28 - EdgeW, 0.28 + EdgeW, AccumAlpha);
+	}
+	// 5: Outlined — bold cartoon cel shading wrapped in a thick crisp ink-line silhouette & crease outline!
+	else if (ShaderId == 5)
+	{
+		float Q = JW_CloudQuantize(SunLight, max(Bands, 3.0), Soft * 0.20);
+		RGB = (Q < 0.5) ? lerp(ShadCol, MidCol, Q * 2.0) : lerp(MidCol, LitCol * 1.06, (Q - 0.5) * 2.0);
+		float EdgeW = lerp(0.010, 0.06, Soft);
+		OutAlpha = smoothstep(0.24 - EdgeW, 0.24 + EdgeW, AccumAlpha);
+	}
+	// 6: Rim Light — dramatic deep backlit indigo-slate core encircled by a crisp luminous silver/gold sunlit rim!
+	else if (ShaderId == 6)
+	{
+		float CoreT = saturate(SunLight * 0.55);
+		RGB = lerp(ShadCol * 0.24, MidCol * 0.40, CoreT);
+		float EdgeHalo = smoothstep(0.12, 0.28, AccumAlpha) * (1.0 - smoothstep(0.34, 0.68, AccumAlpha));
+		float BacklitBoost = 0.60 + 0.65 * pow(saturate(KeyDot * 0.75 + 0.25), 1.6);
+		RGB += RimCol * (EdgeHalo * BacklitBoost * clamp(max(ShadeB.x, 1.35), 0.5, 2.4) * 1.15);
+		OutAlpha = smoothstep(0.12, 0.28 + Soft * 0.10, AccumAlpha);
+	}
+	// 7: Gradient — vibrant illustrated multi-stop artistic vertical & directional color ramp
+	else if (ShaderId == 7)
+	{
+		float G = saturate(HeightGrad * 0.72 + KeyDot * 0.28);
+		float3 GradTop = lerp(LitCol, float3(1.00, 0.84, 0.62) * NightScale, 0.52);
+		float3 GradMid = lerp(MidCol, float3(0.96, 0.58, 0.72) * NightScale, 0.45);
+		float3 GradBot = lerp(ShadCol, float3(0.28, 0.32, 0.72) * NightScale, 0.45);
+		RGB = (G < 0.5) ? lerp(GradBot, GradMid, G * 2.0) : lerp(GradMid, GradTop, (G - 0.5) * 2.0);
+		OutAlpha = smoothstep(0.15, 0.36 + Soft * 0.14, AccumAlpha);
+	}
+	// 8: Low Poly — cohesive angular crystalline planar facets (clean triangular/polygonal light planes, zero chaotic broken shards!)
+	else if (ShaderId == 8)
+	{
+		float2 FacetGrid = PlaneXY * 5.2;
+		float2 CellIdx = floor(FacetGrid);
+		float2 CellF = frac(FacetGrid);
+		float TriHalf = step(CellF.x + CellF.y, 1.0);
+		float3 FacetSeed = float3(CellIdx, TriHalf);
+		// Gentle coherent facet normal tilt around actual cloud normal + SunLight so facets read as crisp sculpted low-poly geometry
+		float3 FacetTilt = (JW_CloudHash33(FacetSeed) * 2.0 - 1.0) * 0.28;
+		float3 FacetN = normalize(Normal3D * 0.78 + FacetTilt + float3(0.0, 0.0, 0.35));
+		float3 QuantN = normalize(floor(FacetN * 3.5 + 0.5) / 3.5 + 1e-4);
+		float FacetL = saturate(SunLight * 0.52 + saturate(dot(QuantN, KeyDir) * 0.65 + 0.35) * 0.48);
+		float Q = JW_CloudQuantize(FacetL, max(Bands, 4.0), 0.01);
+		RGB = (Q < 0.5) ? lerp(ShadCol * 0.84, MidCol, Q * 2.0) : lerp(MidCol, LitCol * 1.08, (Q - 0.5) * 2.0);
+		OutAlpha = smoothstep(0.22, 0.26, AccumAlpha);
+	}
+	// 9: Posterized — high-contrast bold screen-print / graphic-novel quantized RGB color blocks
+	else
+	{
+		float T = saturate(SunLight * 1.15 - 0.08);
+		float3 VividShad = ShadCol * float3(0.65, 0.75, 1.15);
+		float3 VividMid = MidCol * float3(0.90, 0.96, 1.10);
+		float3 VividLit = LitCol * float3(1.12, 1.06, 0.92);
+		float3 BaseC = (T < 0.5) ? lerp(VividShad, VividMid, T * 2.0) : lerp(VividMid, VividLit, (T - 0.5) * 2.0);
+		float Levels = max(min(Bands, 5.0), 3.0);
+		RGB = float3(
+			JW_CloudQuantize(BaseC.r, Levels, 0.015),
+			JW_CloudQuantize(BaseC.g, Levels, 0.015),
+			JW_CloudQuantize(BaseC.b, Levels, 0.015));
+		OutAlpha = smoothstep(0.24, 0.27, AccumAlpha);
+	}
+
+	// ---- COMPOSABLE RIM LIGHT PASS (works cleanly on top of ANY of the 10 shaders!) ----
+	float RimIntensity = max(ShadeB.x, 0.0);
+	if (RimIntensity > 0.001)
+	{
+		float RimWidth = clamp(ShadeB.y, 0.05, 1.0);
+		float EdgeProximity = saturate(1.0 - abs(AccumAlpha - 0.30) / max(RimWidth * 0.58, 0.06)) * smoothstep(0.08, 0.22, AccumAlpha);
+		float BacklitFactor = pow(saturate(KeyDot * 0.70 + 0.35), 1.85);
+		float RimFactor = EdgeProximity * BacklitFactor * RimIntensity * (1.0 + Storm * 0.4);
+		RGB += RimCol * (RimFactor * 0.95);
+	}
+
+	// ---- COMPOSABLE OUTLINE PASS (works cleanly on top of ANY shader; Outlined shader sets a strong default floor!) ----
+	float EffOutlineW = (ShaderId == 5) ? max(ShadeA.w, 0.48) : saturate(ShadeA.w);
+	if (EffOutlineW > 0.001)
+	{
+		float HalfBand = lerp(0.032, 0.16, EffOutlineW);
+		float SilOutline = 1.0 - smoothstep(HalfBand * 0.35, HalfBand, abs(AccumAlpha - 0.24));
+		float CreaseOutline = smoothstep(0.45, 0.95, EdgeGradMag) * EffOutlineW * 0.45 * step(0.28, AccumAlpha);
+		float OutlineMask = saturate(max(SilOutline, CreaseOutline));
+		RGB = lerp(RGB, ColOut.rgb, OutlineMask * 0.96);
+		OutAlpha = max(OutAlpha, SilOutline * 0.98);
+	}
+
+	// Lightning flash illumination during storms
+	RGB += LightningColor * (saturate(LightningFlash) * 0.65 * (0.4 + 0.6 * AccumAlpha));
+
+	// Clean atmospheric horizon fade (eliminates distant aliasing while keeping sky-to-horizon transition silky)
+	float HorizonFade = (ShapeId == 13)
+		? smoothstep(-0.01, 0.08, D.z)
+		: smoothstep(0.015, 0.16, D.z);
+	OutAlpha = saturate(OutAlpha * saturate(ShapeC.w) * HorizonFade);
+
+	return float4(RGB, OutAlpha);
+}
+
+#endif // JWEATHER_PROCEDURAL_CLOUDS_USH

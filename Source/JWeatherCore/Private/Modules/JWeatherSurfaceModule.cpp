@@ -2,11 +2,13 @@
 
 #include "Modules/JWeatherSurfaceModule.h"
 
+#include "Algo/Sort.h"
 #include "Data/JWeatherFragment.h"
 #include "Engine/World.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Modules/JWeatherPrecipitationFXModule.h"
+#include "Simulation/JWeatherCloudGeneratorSim.h"
 #include "Subsystem/JWeatherSettings.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
 #include "Time/JWeatherTimeProvider.h"
@@ -263,12 +265,49 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_LightningColor, FLinearColor(0.85f, 0.92f, 1.0f, 1.0f));
 	}
 
-	// Stylized fragment (defaults to StylizedBlend = 0.0f when absent)
+	// Stylized fragment (defaults to Physical Sky + legacy StylizedBlend = 0.0f when absent)
 	const FJWeatherStylizedFragment DefaultStylized;
 	const FJWeatherStylizedFragment* FoundStylized = ResolvedState.FindFragment<FJWeatherStylizedFragment>();
 	const FJWeatherStylizedFragment& Stylized = FoundStylized ? *FoundStylized : DefaultStylized;
 
+	FVector SunDirection(0.0, 0.5, 0.866);
+	float SunElevationDegrees = 45.0f;
+	float TimeOfDayHours = 12.0f;
+	if (UObject* TimeProvider = Subsystem->GetTimeProvider())
+	{
+		if (TimeProvider->GetClass()->ImplementsInterface(UJWeatherTimeProvider::StaticClass()))
+		{
+#if WITH_EDITOR
+			FEditorScriptExecutionGuard ScriptGuard;
+#endif
+			SunDirection = IJWeatherTimeProvider::Execute_GetSunDirection(TimeProvider);
+			SunElevationDegrees = IJWeatherTimeProvider::Execute_GetSunElevationDegrees(TimeProvider);
+			TimeOfDayHours = IJWeatherTimeProvider::Execute_GetTimeOfDayHours(TimeProvider);
+		}
+	}
+	MPCInstance->SetVectorParameterValue(
+		FJWeatherMPCParams::JW_SunDirection,
+		FLinearColor(static_cast<float>(SunDirection.X), static_cast<float>(SunDirection.Y), static_cast<float>(SunDirection.Z), 0.0f));
+
+	const EJWeatherSkyStyle EffectiveSkyStyle = Stylized.ResolveEffectiveSkyStyle();
+	const bool bHasProceduralLayers = Stylized.HasActiveProceduralCloudLayers();
+	const FJWeatherSkyTimeOfDayPalette ResolvedSkyPalette =
+		FJWeatherProceduralCloudEvaluator::ResolveSkyPaletteForTimeOfDay(Stylized, SunElevationDegrees, TimeOfDayHours);
+
 	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_StylizedBlend, Stylized.StylizedBlend);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SkyStyle, static_cast<float>(EffectiveSkyStyle));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SkyBandCount, FMath::Clamp(Stylized.SkyBandCount, 2.0f, 12.0f));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SkyBandSoftness, FMath::Clamp(Stylized.SkyBandSoftness, 0.0f, 1.0f));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_GradientPosA, FMath::Clamp(static_cast<float>(Stylized.GradientPositions.X), 0.02f, 0.90f));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_GradientPosB, FMath::Clamp(static_cast<float>(Stylized.GradientPositions.Y), 0.08f, 0.98f));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_GradientSoftness, FMath::Clamp(Stylized.GradientSoftness, 0.0f, 1.0f));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunDiscIntensity, FMath::Clamp(Stylized.SunDisc, 0.0f, 3.0f));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunHaloIntensity, FMath::Clamp(Stylized.SunHalo, 0.0f, 3.0f));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunGlowIntensity, FMath::Clamp(Stylized.SunGlow, 0.0f, 3.0f));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_UseProceduralCloudLayers, bHasProceduralLayers ? 1.0f : 0.0f);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudRenderMode, static_cast<float>(Stylized.CloudRenderMode));
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_WeatherTimeSeconds, Subsystem->GetWeatherTimeSeconds());
+
 	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_HorizonExponent, Stylized.HorizonExponent);
 	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunDiscSize, Stylized.SunDiscSize);
 	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SunDiscSharpness, Stylized.SunDiscSharpness);
@@ -281,27 +320,70 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SkyboxExposure, Stylized.SkyboxExposure);
 	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_SkyboxRotationRad, FMath::DegreesToRadians(Stylized.SkyboxRotationDegrees));
 
-	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_ZenithColor, Stylized.ZenithColor);
-	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_HorizonColor, Stylized.HorizonColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_ZenithColor, ResolvedSkyPalette.ZenithColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_MiddleSkyColor, ResolvedSkyPalette.MiddleColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_HorizonColor, ResolvedSkyPalette.HorizonColor);
 	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_NadirColor, Stylized.NadirColor);
-	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_SunDiscColor, Stylized.SunDiscColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_SunDiscColor, ResolvedSkyPalette.SunColor);
+	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_SunGlowColor, ResolvedSkyPalette.SunGlowColor);
 	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudLitColor, Stylized.CloudLitColor);
 	MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudShadowColor, Stylized.CloudShadowColor);
 
-	FVector SunDirection(0.0, 0.5, 0.866);
-	if (UObject* TimeProvider = Subsystem->GetTimeProvider())
+	// Resolve, sort back-to-front by AltitudeKm (highest first -> lowest in front), and pack up to 4 GPU cloud layers
+	TArray<FJWeatherCloudLayerConfig> EffectiveLayers;
+	Stylized.ResolveEffectiveCloudLayers(EffectiveLayers, ResolvedState.FindFragment<FJWeatherCloudFragment>());
+	Algo::StableSort(EffectiveLayers, [](const FJWeatherCloudLayerConfig& A, const FJWeatherCloudLayerConfig& B)
 	{
-		if (TimeProvider->GetClass()->ImplementsInterface(UJWeatherTimeProvider::StaticClass()))
+		return A.Shape.AltitudeKm > B.Shape.AltitudeKm;
+	});
+
+	const int32 ActiveCount = FMath::Min(EffectiveLayers.Num(), FJWeatherMPCParams::MaxGPUCloudLayers);
+	MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_ActiveCloudLayerCount, static_cast<float>(ActiveCount));
+
+	const float WeatherTime = Subsystem->GetWeatherTimeSeconds();
+	for (int32 LayerIdx = 0; LayerIdx < FJWeatherMPCParams::MaxGPUCloudLayers; ++LayerIdx)
+	{
+		if (LayerIdx < ActiveCount)
 		{
-#if WITH_EDITOR
-			FEditorScriptExecutionGuard ScriptGuard;
-#endif
-			SunDirection = IJWeatherTimeProvider::Execute_GetSunDirection(TimeProvider);
+			const FJWeatherCloudLayerConfig& L = EffectiveLayers[LayerIdx];
+			const float WindDirRad = FMath::DegreesToRadians(L.Motion.WindDirectionDegrees);
+			const float DriftDist = WeatherTime * L.Motion.WindSpeed * 0.035f;
+			const float DriftX = FMath::Cos(WindDirRad) * DriftDist;
+			const float DriftY = FMath::Sin(WindDirRad) * DriftDist;
+			const float EvoPhase = WeatherTime * L.Motion.Evolution * 0.25f;
+			const float GrowthNet = FMath::Clamp(L.Motion.Growth - L.Motion.Dissipation, -2.0f, 2.0f);
+
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("Meta")),
+				FLinearColor(L.bEnabled ? 1.0f : 0.0f, static_cast<float>(L.Shape.Shape), static_cast<float>(L.Shading.Shader), static_cast<float>(L.Shape.GenerationMethod)));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShapeA")),
+				FLinearColor(L.Shape.Seed, FMath::Clamp(L.Shape.Coverage, 0.0f, 1.0f), static_cast<float>(FMath::Clamp(L.Shape.PuffCount, 1, 32)), FMath::Clamp(L.Shape.Size, 0.15f, 5.0f)));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShapeB")),
+				FLinearColor(FMath::Clamp(L.Shape.Roundness, 0.0f, 1.0f), FMath::Clamp(L.Shape.Stretch, 0.2f, 5.0f), FMath::Clamp(L.Shape.VerticalGrowth, 0.0f, 2.0f), FMath::Clamp(L.Shape.BaseFlatness, 0.0f, 1.0f)));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShapeC")),
+				FLinearColor(FMath::Clamp(L.Shape.EdgeErosion, 0.0f, 1.0f), FMath::Clamp(L.Shape.AltitudeKm, 0.2f, 20.0f), FMath::Clamp(L.Shape.SeparationKm, 0.1f, 8.0f), FMath::Clamp(L.Shading.Opacity, 0.0f, 1.0f)));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShadeA")),
+				FLinearColor(static_cast<float>(FMath::Clamp(L.Shading.Bands, 1, 12)), FMath::Clamp(L.Shading.Softness, 0.0f, 1.0f), FMath::Clamp(L.Shading.SelfShadowStrength, 0.0f, 2.0f), FMath::Clamp(L.Shading.OutlineWidth, 0.0f, 1.0f)));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShadeB")),
+				FLinearColor(FMath::Clamp(L.Shading.RimIntensity, 0.0f, 3.0f), FMath::Clamp(L.Shading.RimWidth, 0.05f, 1.0f), FMath::Clamp(L.Motion.Deformation, 0.0f, 1.0f), FMath::Clamp(L.Motion.Turbulence, 0.0f, 1.0f)));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("Motion")),
+				FLinearColor(DriftX, DriftY, EvoPhase, GrowthNet));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColLit")),
+				FLinearColor(L.Shading.HighlightColor.R, L.Shading.HighlightColor.G, L.Shading.HighlightColor.B, L.Motion.Growth));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColMid")),
+				FLinearColor(L.Shading.MidtoneColor.R, L.Shading.MidtoneColor.G, L.Shading.MidtoneColor.B, L.Motion.Dissipation));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColShad")),
+				FLinearColor(L.Shading.ShadowColor.R, L.Shading.ShadowColor.G, L.Shading.ShadowColor.B, L.Motion.WindSpeed));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColOut")),
+				FLinearColor(L.Shading.OutlineColor.R, L.Shading.OutlineColor.G, L.Shading.OutlineColor.B, WindDirRad));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColRim")),
+				FLinearColor(L.Shading.RimColor.R, L.Shading.RimColor.G, L.Shading.RimColor.B, 1.0f));
+		}
+		else
+		{
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("Meta")), FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShapeC")), FLinearColor(0.0f, 2.0f, 1.0f, 0.0f));
 		}
 	}
-	MPCInstance->SetVectorParameterValue(
-		FJWeatherMPCParams::JW_SunDirection,
-		FLinearColor(static_cast<float>(SunDirection.X), static_cast<float>(SunDirection.Y), static_cast<float>(SunDirection.Z), 0.0f));
 
 	// Custom gameplay tag channels
 	if (bPushCustomTagChannelsToMPC)

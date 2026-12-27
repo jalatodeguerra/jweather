@@ -340,49 +340,108 @@ struct JWEATHERCORE_API FJWeatherStylizedFragment : public FJWeatherFragment
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	// ---- Sky Style & Legacy Blend ----
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky")
+	EJWeatherSkyStyle SkyStyle = EJWeatherSkyStyle::Physical;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float StylizedBlend = 0.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky")
 	FLinearColor ZenithColor = FLinearColor(0.05f, 0.22f, 0.72f, 1.0f);
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky")
+	FLinearColor MiddleColor = FLinearColor(0.18f, 0.52f, 0.94f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky")
 	FLinearColor HorizonColor = FLinearColor(0.48f, 0.84f, 1.0f, 1.0f);
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky")
 	FLinearColor NadirColor = FLinearColor(0.18f, 0.28f, 0.45f, 1.0f);
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.2", ClampMax = "12.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky", meta = (ClampMin = "0.02", ClampMax = "0.98"))
+	FVector2D GradientPositions = FVector2D(0.18f, 0.58f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float GradientSoftness = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky", meta = (ClampMin = "0.2", ClampMax = "12.0"))
 	float HorizonExponent = 2.6f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.005", ClampMax = "0.25"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky", meta = (ClampMin = "2.0", ClampMax = "12.0"))
+	float SkyBandCount = 5.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sky", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SkyBandSoftness = 0.12f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sun", meta = (ClampMin = "0.0", ClampMax = "3.0"))
+	float SunDisc = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sun", meta = (ClampMin = "0.005", ClampMax = "0.25"))
 	float SunDiscSize = 0.038f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "1.0", ClampMax = "200.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sun", meta = (ClampMin = "1.0", ClampMax = "200.0"))
 	float SunDiscSharpness = 60.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sun")
 	FLinearColor SunDiscColor = FLinearColor(1.0f, 0.96f, 0.82f, 1.0f);
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "12.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sun", meta = (ClampMin = "0.0", ClampMax = "3.0"))
+	float SunHalo = 0.65f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sun", meta = (ClampMin = "0.0", ClampMax = "3.0"))
+	float SunGlow = 0.70f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Sun")
+	FLinearColor SunGlowColor = FLinearColor(1.0f, 0.86f, 0.58f, 1.0f);
+
+	// ---- Time-of-Day Sky Palettes ----
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|TimeOfDay")
+	bool bUseTimeOfDayPalettes = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|TimeOfDay")
+	FJWeatherSkyTimeOfDayPalette DawnPalette = FJWeatherSkyTimeOfDayPalette::MakeDawnDefault();
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|TimeOfDay")
+	FJWeatherSkyTimeOfDayPalette DayPalette = FJWeatherSkyTimeOfDayPalette::MakeDayDefault();
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|TimeOfDay")
+	FJWeatherSkyTimeOfDayPalette SunsetPalette = FJWeatherSkyTimeOfDayPalette::MakeSunsetDefault();
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|TimeOfDay")
+	FJWeatherSkyTimeOfDayPalette NightPalette = FJWeatherSkyTimeOfDayPalette::MakeNightDefault();
+
+	// ---- Multi-Layer Procedural Cloud Stack ----
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Cloud Layers")
+	bool bUseProceduralCloudLayers = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Cloud Layers")
+	EJWeatherCloudRenderMode CloudRenderMode = EJWeatherCloudRenderMode::Stylized3D;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Cloud Layers")
+	TArray<FJWeatherCloudLayerConfig> CloudLayers;
+
+	// ---- Legacy Stylized Cloud Controls (preserved for backwards compatibility) ----
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Legacy", meta = (ClampMin = "0.0", ClampMax = "12.0"))
 	float CelShadingBands = 3.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Legacy")
 	FLinearColor CloudLitColor = FLinearColor(1.0f, 0.99f, 0.95f, 1.0f);
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Legacy")
 	FLinearColor CloudShadowColor = FLinearColor(0.32f, 0.44f, 0.72f, 1.0f);
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Legacy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float CloudEdgeCrispness = 0.75f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Legacy", meta = (ClampMin = "0.0", ClampMax = "2.0"))
 	float RimLightStrength = 0.85f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	// ---- Night & Optional Skybox ----
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Night", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float StarfieldIntensity = 0.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized|Night", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float MilkyWayIntensity = 0.85f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Skybox", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -396,6 +455,24 @@ struct JWEATHERCORE_API FJWeatherStylizedFragment : public FJWeatherFragment
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Skybox")
 	TSoftObjectPtr<UTexture2D> OptionalSkyboxTexture;
+
+	/** Resolves effective sky style while preserving legacy StylizedBlend-only presets. */
+	EJWeatherSkyStyle ResolveEffectiveSkyStyle() const;
+
+	/** Returns true when procedural multi-layer clouds (or legacy stylized clouds) are active. */
+	bool HasActiveProceduralCloudLayers() const;
+
+	/** Returns true when either a non-physical SkyStyle or procedural cloud layers (or legacy StylizedBlend) are active. */
+	bool IsAnyStylizedSkyOrCloudActive() const;
+
+	/** Switches SkyStyle while preserving all cloud layers and cloud settings untouched. */
+	void SetSkyStylePreservingClouds(EJWeatherSkyStyle NewStyle);
+
+	/** Ensures at least MinCount editable cloud layers exist in CloudLayers. */
+	void EnsureDefaultCloudLayers(int32 MinCount = 1);
+
+	/** Builds a resolved array of active cloud layers (synthesizing one from legacy fields if only StylizedBlend >= 0.5). */
+	void ResolveEffectiveCloudLayers(TArray<FJWeatherCloudLayerConfig>& OutLayers, const FJWeatherCloudFragment* OptionalCloudFrag = nullptr) const;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
 	virtual void OverlayWith(const FJWeatherFragment& Other, float Weight) override;

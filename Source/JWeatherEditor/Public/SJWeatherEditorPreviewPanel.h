@@ -60,6 +60,7 @@ private:
 		float MaxSliderValue = -1.0f) const;
 
 	float TransitionDurationSeconds = 2.0f;
+	int32 SelectedCloudLayerIndex = 0;
 	FText LastActionMessage;
 
 	FJWeatherGetBoolDelegate OnGetGizmosEnabled;

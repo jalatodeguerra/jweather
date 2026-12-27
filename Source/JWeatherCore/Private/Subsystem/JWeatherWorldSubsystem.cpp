@@ -474,6 +474,74 @@ const FJWeatherState& UJWeatherWorldSubsystem::GetCurrentGlobalWeather() const
 	return CurrentGlobalWeather;
 }
 
+void UJWeatherWorldSubsystem::SetSkyStyle(EJWeatherSkyStyle NewSkyStyle)
+{
+	FJWeatherState Updated = CurrentGlobalWeather;
+	Updated.FindOrAddFragment<FJWeatherStylizedFragment>().SetSkyStylePreservingClouds(NewSkyStyle);
+	SetWeatherStateImmediate(Updated);
+}
+
+EJWeatherSkyStyle UJWeatherWorldSubsystem::GetSkyStyle() const
+{
+	if (const FJWeatherStylizedFragment* Stylized = CurrentGlobalWeather.FindFragment<FJWeatherStylizedFragment>())
+	{
+		return Stylized->ResolveEffectiveSkyStyle();
+	}
+	return EJWeatherSkyStyle::Physical;
+}
+
+void UJWeatherWorldSubsystem::SetCloudRenderMode(EJWeatherCloudRenderMode NewRenderMode)
+{
+	FJWeatherState Updated = CurrentGlobalWeather;
+	FJWeatherStylizedFragment& Stylized = Updated.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.CloudRenderMode = NewRenderMode;
+	Stylized.bUseProceduralCloudLayers = true;
+	Stylized.EnsureDefaultCloudLayers(1);
+	SetWeatherStateImmediate(Updated);
+}
+
+EJWeatherCloudRenderMode UJWeatherWorldSubsystem::GetCloudRenderMode() const
+{
+	if (const FJWeatherStylizedFragment* Stylized = CurrentGlobalWeather.FindFragment<FJWeatherStylizedFragment>())
+	{
+		return Stylized->CloudRenderMode;
+	}
+	return EJWeatherCloudRenderMode::Stylized3D;
+}
+
+void UJWeatherWorldSubsystem::SetCloudLayerShape(int32 LayerIndex, EJWeatherCloudShape NewShape)
+{
+	FJWeatherState Updated = CurrentGlobalWeather;
+	FJWeatherStylizedFragment& Stylized = Updated.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.bUseProceduralCloudLayers = true;
+	const int32 SafeIdx = FMath::Max(0, LayerIndex);
+	Stylized.EnsureDefaultCloudLayers(SafeIdx + 1);
+	Stylized.CloudLayers[SafeIdx].SetShapePreservingShading(NewShape);
+	SetWeatherStateImmediate(Updated);
+}
+
+void UJWeatherWorldSubsystem::SetCloudLayerShader(int32 LayerIndex, EJWeatherCloudShader NewShader)
+{
+	FJWeatherState Updated = CurrentGlobalWeather;
+	FJWeatherStylizedFragment& Stylized = Updated.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.bUseProceduralCloudLayers = true;
+	const int32 SafeIdx = FMath::Max(0, LayerIndex);
+	Stylized.EnsureDefaultCloudLayers(SafeIdx + 1);
+	Stylized.CloudLayers[SafeIdx].SetShaderPreservingShape(NewShader);
+	SetWeatherStateImmediate(Updated);
+}
+
+void UJWeatherWorldSubsystem::SetCloudLayerGenerationMethod(int32 LayerIndex, EJWeatherCloudGenerationMethod NewMethod)
+{
+	FJWeatherState Updated = CurrentGlobalWeather;
+	FJWeatherStylizedFragment& Stylized = Updated.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.bUseProceduralCloudLayers = true;
+	const int32 SafeIdx = FMath::Max(0, LayerIndex);
+	Stylized.EnsureDefaultCloudLayers(SafeIdx + 1);
+	Stylized.CloudLayers[SafeIdx].SetGenerationMethodPreservingAll(NewMethod);
+	SetWeatherStateImmediate(Updated);
+}
+
 FJWeatherState UJWeatherWorldSubsystem::SampleWeatherAtLocation(const FVector& WorldLocation) const
 {
 	FJWeatherState Result = CurrentGlobalWeather;

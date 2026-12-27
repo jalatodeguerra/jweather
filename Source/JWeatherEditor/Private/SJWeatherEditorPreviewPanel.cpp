@@ -66,11 +66,84 @@ namespace JWeatherPreviewPanelInternal
 
 	static const FPresetButtonDef StylizedPresets[] =
 	{
-		{ TEXT("Anime Clear"),  TEXT("/JWeather/Presets/DA_JWeather_AnimeClear.DA_JWeather_AnimeClear"),             -1.0f },
-		{ TEXT("Anime Sunset"), TEXT("/JWeather/Presets/DA_JWeather_AnimeSunset.DA_JWeather_AnimeSunset"),           17.4f },
-		{ TEXT("Toon Storm"),   TEXT("/JWeather/Presets/DA_JWeather_ToonStorm.DA_JWeather_ToonStorm"),               -1.0f },
-		{ TEXT("Starry Night"), TEXT("/JWeather/Presets/DA_JWeather_StarryNight.DA_JWeather_StarryNight"),            0.0f },
-		{ TEXT("Rainbow"),      TEXT("/JWeather/Presets/DA_JWeather_AfterRainRainbow.DA_JWeather_AfterRainRainbow"), 16.0f },
+		{ TEXT("Anime Summer"),      TEXT("/JWeather/Presets/DA_JWeather_AnimeSummer.DA_JWeather_AnimeSummer"),           11.0f },
+		{ TEXT("Cartoon Adventure"), TEXT("/JWeather/Presets/DA_JWeather_CartoonAdventure.DA_JWeather_CartoonAdventure"), 10.5f },
+		{ TEXT("Fantasy Sunset"),    TEXT("/JWeather/Presets/DA_JWeather_FantasySunset.DA_JWeather_FantasySunset"),       17.6f },
+		{ TEXT("Anime Storm"),       TEXT("/JWeather/Presets/DA_JWeather_AnimeStorm.DA_JWeather_AnimeStorm"),             14.0f },
+		{ TEXT("Minimalist"),        TEXT("/JWeather/Presets/DA_JWeather_Minimalist.DA_JWeather_Minimalist"),             11.5f },
+		{ TEXT("Anime Clear"),       TEXT("/JWeather/Presets/DA_JWeather_AnimeClear.DA_JWeather_AnimeClear"),             -1.0f },
+		{ TEXT("Anime Sunset"),      TEXT("/JWeather/Presets/DA_JWeather_AnimeSunset.DA_JWeather_AnimeSunset"),           17.4f },
+		{ TEXT("Toon Storm"),        TEXT("/JWeather/Presets/DA_JWeather_ToonStorm.DA_JWeather_ToonStorm"),               -1.0f },
+		{ TEXT("Starry Night"),      TEXT("/JWeather/Presets/DA_JWeather_StarryNight.DA_JWeather_StarryNight"),            0.0f },
+		{ TEXT("Rainbow"),           TEXT("/JWeather/Presets/DA_JWeather_AfterRainRainbow.DA_JWeather_AfterRainRainbow"), 16.0f },
+	};
+
+	struct FSkyStyleButtonDef { const TCHAR* Label; EJWeatherSkyStyle Style; };
+	static const FSkyStyleButtonDef SkyStyleButtons[] =
+	{
+		{ TEXT("Physical"),   EJWeatherSkyStyle::Physical },
+		{ TEXT("Anime"),      EJWeatherSkyStyle::Anime },
+		{ TEXT("Toon"),       EJWeatherSkyStyle::Toon },
+		{ TEXT("Cel Sky"),    EJWeatherSkyStyle::CelSky },
+		{ TEXT("Gradient"),   EJWeatherSkyStyle::Gradient },
+		{ TEXT("Fantasy"),    EJWeatherSkyStyle::Fantasy },
+		{ TEXT("Minimalist"), EJWeatherSkyStyle::Minimalist },
+	};
+
+	struct FRenderModeButtonDef { const TCHAR* Label; EJWeatherCloudRenderMode Mode; };
+	static const FRenderModeButtonDef RenderModeButtons[] =
+	{
+		{ TEXT("2D Layers"),   EJWeatherCloudRenderMode::Procedural2DLayers },
+		{ TEXT("Stylized 3D"), EJWeatherCloudRenderMode::Stylized3D },
+		{ TEXT("Volumetric"),  EJWeatherCloudRenderMode::Volumetric },
+	};
+
+	struct FCloudShapeButtonDef { const TCHAR* Label; EJWeatherCloudShape Shape; };
+	static const FCloudShapeButtonDef CloudShapeButtons[] =
+	{
+		{ TEXT("Cotton"),       EJWeatherCloudShape::Cotton },
+		{ TEXT("Bubble"),       EJWeatherCloudShape::Bubble },
+		{ TEXT("Cumulus"),      EJWeatherCloudShape::ClassicCumulus },
+		{ TEXT("Towering"),     EJWeatherCloudShape::ToweringCumulus },
+		{ TEXT("Cumulonimbus"), EJWeatherCloudShape::Cumulonimbus },
+		{ TEXT("Stratus"),      EJWeatherCloudShape::Stratus },
+		{ TEXT("Stratocum."),   EJWeatherCloudShape::Stratocumulus },
+		{ TEXT("Altocumulus"),  EJWeatherCloudShape::Altocumulus },
+		{ TEXT("Cirrus"),       EJWeatherCloudShape::Cirrus },
+		{ TEXT("Lenticular"),   EJWeatherCloudShape::Lenticular },
+		{ TEXT("Ribbon"),       EJWeatherCloudShape::Ribbon },
+		{ TEXT("Spiral"),       EJWeatherCloudShape::Spiral },
+		{ TEXT("Float Island"), EJWeatherCloudShape::FloatingIslands },
+		{ TEXT("Cloud Sea"),    EJWeatherCloudShape::CloudSea },
+	};
+
+	struct FCloudShaderButtonDef { const TCHAR* Label; EJWeatherCloudShader Shader; };
+	static const FCloudShaderButtonDef CloudShaderButtons[] =
+	{
+		{ TEXT("Realistic"),   EJWeatherCloudShader::Realistic },
+		{ TEXT("Anime"),       EJWeatherCloudShader::Anime },
+		{ TEXT("Cel Shading"), EJWeatherCloudShader::CelShading },
+		{ TEXT("Soft Toon"),   EJWeatherCloudShader::SoftToon },
+		{ TEXT("Flat Toon"),   EJWeatherCloudShader::FlatToon },
+		{ TEXT("Outlined"),    EJWeatherCloudShader::Outlined },
+		{ TEXT("Rim Light"),   EJWeatherCloudShader::RimLight },
+		{ TEXT("Gradient"),    EJWeatherCloudShader::Gradient },
+		{ TEXT("Low Poly"),    EJWeatherCloudShader::LowPoly },
+		{ TEXT("Posterized"),  EJWeatherCloudShader::Posterized },
+	};
+
+	struct FGenMethodButtonDef { const TCHAR* Label; EJWeatherCloudGenerationMethod Method; };
+	static const FGenMethodButtonDef GenMethodButtons[] =
+	{
+		{ TEXT("Perlin"),        EJWeatherCloudGenerationMethod::Perlin },
+		{ TEXT("fBm"),           EJWeatherCloudGenerationMethod::FractalNoise },
+		{ TEXT("Worley"),        EJWeatherCloudGenerationMethod::WorleyVoronoi },
+		{ TEXT("Perlin-Worley"), EJWeatherCloudGenerationMethod::PerlinWorley },
+		{ TEXT("Metaballs"),     EJWeatherCloudGenerationMethod::Metaballs },
+		{ TEXT("SDF"),           EJWeatherCloudGenerationMethod::SignedDistanceField },
+		{ TEXT("Mesh Disp"),     EJWeatherCloudGenerationMethod::MeshDisplacement },
+		{ TEXT("Cell Auto"),     EJWeatherCloudGenerationMethod::CellularAutomata },
+		{ TEXT("Voxels"),        EJWeatherCloudGenerationMethod::VoxelVolumes },
 	};
 
 	struct FCloudTypeButtonDef
@@ -368,6 +441,307 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 			]
 		];
 	}
+
+	// ---- Procedural Sky Style Grid (7 styles, independent of cloud layers) ----
+	TSharedRef<SUniformGridPanel> SkyStyleGrid = SNew(SUniformGridPanel).SlotPadding(FMargin(2.0f, 1.0f));
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(JWeatherPreviewPanelInternal::SkyStyleButtons); ++Index)
+	{
+		const auto& Def = JWeatherPreviewPanelInternal::SkyStyleButtons[Index];
+		const FString LabelStr(Def.Label);
+		const EJWeatherSkyStyle TargetStyle = Def.Style;
+		SkyStyleGrid->AddSlot(Index % 4, Index / 4)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ContentPadding(FMargin(3.0f, 1.0f))
+			.ButtonColorAndOpacity_Lambda([this, TargetStyle]() -> FSlateColor
+			{
+				if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+				{
+					const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>();
+					const EJWeatherSkyStyle Active = Stylized ? Stylized->ResolveEffectiveSkyStyle() : EJWeatherSkyStyle::Physical;
+					if (Active == TargetStyle)
+					{
+						return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+					}
+				}
+				return FSlateColor(FLinearColor::White);
+			})
+			.OnClicked_Lambda([this, TargetStyle, LabelStr]() -> FReply
+			{
+				ApplyModifiedState([TargetStyle](FJWeatherState& State)
+				{
+					State.FindOrAddFragment<FJWeatherStylizedFragment>().SetSkyStylePreservingClouds(TargetStyle);
+				});
+				LastActionMessage = FText::Format(LOCTEXT("SkyStyleApplied", "Sky Style -> '{0}' (cloud layers preserved)."), FText::FromString(LabelStr));
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+				.Text(FText::FromString(LabelStr))
+			]
+		];
+	}
+
+	// ---- Cloud Rendering Mode Grid (3 modes) ----
+	TSharedRef<SUniformGridPanel> RenderModeGrid = SNew(SUniformGridPanel).SlotPadding(FMargin(2.0f, 1.0f));
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(JWeatherPreviewPanelInternal::RenderModeButtons); ++Index)
+	{
+		const auto& Def = JWeatherPreviewPanelInternal::RenderModeButtons[Index];
+		const FString LabelStr(Def.Label);
+		const EJWeatherCloudRenderMode TargetMode = Def.Mode;
+		RenderModeGrid->AddSlot(Index, 0)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ContentPadding(FMargin(3.0f, 1.0f))
+			.ButtonColorAndOpacity_Lambda([this, TargetMode]() -> FSlateColor
+			{
+				if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+				{
+					const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>();
+					const EJWeatherCloudRenderMode Active = Stylized ? Stylized->CloudRenderMode : EJWeatherCloudRenderMode::Stylized3D;
+					if (Active == TargetMode)
+					{
+						return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+					}
+				}
+				return FSlateColor(FLinearColor::White);
+			})
+			.OnClicked_Lambda([this, TargetMode, LabelStr]() -> FReply
+			{
+				ApplyModifiedState([TargetMode](FJWeatherState& State)
+				{
+					FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+					Stylized.bUseProceduralCloudLayers = true;
+					Stylized.EnsureDefaultCloudLayers(1);
+					Stylized.CloudRenderMode = TargetMode;
+				});
+				LastActionMessage = FText::Format(LOCTEXT("RenderModeApplied", "Cloud Render Mode -> '{0}'."), FText::FromString(LabelStr));
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+				.Text(FText::FromString(LabelStr))
+			]
+		];
+	}
+
+	// ---- Active Layer Selector Grid (Layers 1..4) ----
+	TSharedRef<SUniformGridPanel> LayerSlotGrid = SNew(SUniformGridPanel).SlotPadding(FMargin(2.0f, 1.0f));
+	for (int32 SlotIdx = 0; SlotIdx < 4; ++SlotIdx)
+	{
+		LayerSlotGrid->AddSlot(SlotIdx, 0)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ContentPadding(FMargin(3.0f, 1.0f))
+			.ButtonColorAndOpacity_Lambda([this, SlotIdx]() -> FSlateColor
+			{
+				if (SelectedCloudLayerIndex == SlotIdx)
+				{
+					return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+				}
+				return FSlateColor(FLinearColor::White);
+			})
+			.OnClicked_Lambda([this, SlotIdx]() -> FReply
+			{
+				SelectedCloudLayerIndex = SlotIdx;
+				ApplyModifiedState([SlotIdx](FJWeatherState& State)
+				{
+					FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+					Stylized.bUseProceduralCloudLayers = true;
+					Stylized.EnsureDefaultCloudLayers(SlotIdx + 1);
+				});
+				LastActionMessage = FText::Format(LOCTEXT("LayerSelected", "Editing Cloud Layer {0}."), FText::AsNumber(SlotIdx + 1));
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+				.Text(FText::Format(LOCTEXT("LayerSlotLabel", "Layer {0}"), FText::AsNumber(SlotIdx + 1)))
+			]
+		];
+	}
+
+	// ---- Per-Layer Cloud Shape Grid (14 shapes, preserves Shading & Motion!) ----
+	TSharedRef<SUniformGridPanel> CloudShapeGrid = SNew(SUniformGridPanel).SlotPadding(FMargin(2.0f, 1.0f));
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(JWeatherPreviewPanelInternal::CloudShapeButtons); ++Index)
+	{
+		const auto& Def = JWeatherPreviewPanelInternal::CloudShapeButtons[Index];
+		const FString LabelStr(Def.Label);
+		const EJWeatherCloudShape TargetShape = Def.Shape;
+		CloudShapeGrid->AddSlot(Index % 3, Index / 3)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ContentPadding(FMargin(2.0f, 1.0f))
+			.ButtonColorAndOpacity_Lambda([this, TargetShape]() -> FSlateColor
+			{
+				if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+				{
+					if (const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>())
+					{
+						if (Stylized->CloudLayers.IsValidIndex(SelectedCloudLayerIndex) && Stylized->CloudLayers[SelectedCloudLayerIndex].Shape.Shape == TargetShape)
+						{
+							return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+						}
+					}
+				}
+				return FSlateColor(FLinearColor::White);
+			})
+			.OnClicked_Lambda([this, TargetShape, LabelStr]() -> FReply
+			{
+				const int32 LayerIdx = SelectedCloudLayerIndex;
+				ApplyModifiedState([LayerIdx, TargetShape](FJWeatherState& State)
+				{
+					FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+					Stylized.bUseProceduralCloudLayers = true;
+					Stylized.EnsureDefaultCloudLayers(LayerIdx + 1);
+					Stylized.CloudLayers[LayerIdx].SetShapePreservingShading(TargetShape);
+				});
+				LastActionMessage = FText::Format(LOCTEXT("LayerShapeApplied", "Layer {0} Shape -> '{1}' (shader preserved)."), FText::AsNumber(LayerIdx + 1), FText::FromString(LabelStr));
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+				.Text(FText::FromString(LabelStr))
+			]
+		];
+	}
+
+	// ---- Per-Layer Cloud Shader Grid (10 shaders, preserves Shape & Motion!) ----
+	TSharedRef<SUniformGridPanel> CloudShaderGrid = SNew(SUniformGridPanel).SlotPadding(FMargin(2.0f, 1.0f));
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(JWeatherPreviewPanelInternal::CloudShaderButtons); ++Index)
+	{
+		const auto& Def = JWeatherPreviewPanelInternal::CloudShaderButtons[Index];
+		const FString LabelStr(Def.Label);
+		const EJWeatherCloudShader TargetShader = Def.Shader;
+		CloudShaderGrid->AddSlot(Index % 3, Index / 3)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ContentPadding(FMargin(2.0f, 1.0f))
+			.ButtonColorAndOpacity_Lambda([this, TargetShader]() -> FSlateColor
+			{
+				if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+				{
+					if (const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>())
+					{
+						if (Stylized->CloudLayers.IsValidIndex(SelectedCloudLayerIndex) && Stylized->CloudLayers[SelectedCloudLayerIndex].Shading.Shader == TargetShader)
+						{
+							return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+						}
+					}
+				}
+				return FSlateColor(FLinearColor::White);
+			})
+			.OnClicked_Lambda([this, TargetShader, LabelStr]() -> FReply
+			{
+				const int32 LayerIdx = SelectedCloudLayerIndex;
+				ApplyModifiedState([LayerIdx, TargetShader](FJWeatherState& State)
+				{
+					FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+					Stylized.bUseProceduralCloudLayers = true;
+					Stylized.EnsureDefaultCloudLayers(LayerIdx + 1);
+					Stylized.CloudLayers[LayerIdx].SetShaderPreservingShape(TargetShader);
+				});
+				LastActionMessage = FText::Format(LOCTEXT("LayerShaderApplied", "Layer {0} Shader -> '{1}' (shape preserved)."), FText::AsNumber(LayerIdx + 1), FText::FromString(LabelStr));
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+				.Text(FText::FromString(LabelStr))
+			]
+		];
+	}
+
+	// ---- Per-Layer Generation Method Grid (9 methods, preserves Shape & Shading!) ----
+	TSharedRef<SUniformGridPanel> GenMethodGrid = SNew(SUniformGridPanel).SlotPadding(FMargin(2.0f, 1.0f));
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(JWeatherPreviewPanelInternal::GenMethodButtons); ++Index)
+	{
+		const auto& Def = JWeatherPreviewPanelInternal::GenMethodButtons[Index];
+		const FString LabelStr(Def.Label);
+		const EJWeatherCloudGenerationMethod TargetMethod = Def.Method;
+		GenMethodGrid->AddSlot(Index % 3, Index / 3)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ContentPadding(FMargin(2.0f, 1.0f))
+			.ButtonColorAndOpacity_Lambda([this, TargetMethod]() -> FSlateColor
+			{
+				if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+				{
+					if (const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>())
+					{
+						if (Stylized->CloudLayers.IsValidIndex(SelectedCloudLayerIndex) && Stylized->CloudLayers[SelectedCloudLayerIndex].Shape.GenerationMethod == TargetMethod)
+						{
+							return FSlateColor(FLinearColor(0.28f, 0.56f, 0.95f, 1.0f));
+						}
+					}
+				}
+				return FSlateColor(FLinearColor::White);
+			})
+			.OnClicked_Lambda([this, TargetMethod, LabelStr]() -> FReply
+			{
+				const int32 LayerIdx = SelectedCloudLayerIndex;
+				ApplyModifiedState([LayerIdx, TargetMethod](FJWeatherState& State)
+				{
+					FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+					Stylized.bUseProceduralCloudLayers = true;
+					Stylized.EnsureDefaultCloudLayers(LayerIdx + 1);
+					Stylized.CloudLayers[LayerIdx].SetGenerationMethodPreservingAll(TargetMethod);
+				});
+				LastActionMessage = FText::Format(LOCTEXT("LayerGenApplied", "Layer {0} Generation -> '{1}'."), FText::AsNumber(LayerIdx + 1), FText::FromString(LabelStr));
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+				.Text(FText::FromString(LabelStr))
+			]
+		];
+	}
+
+	auto GetSelectedLayerFloat = [this](TFunction<float(const FJWeatherCloudLayerConfig&)> Getter, float Fallback) -> TAttribute<float>
+	{
+		return TAttribute<float>::CreateLambda([this, Getter = MoveTemp(Getter), Fallback]() -> float
+		{
+			if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+			{
+				if (const FJWeatherStylizedFragment* Stylized = Subsystem->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>())
+				{
+					if (Stylized->CloudLayers.IsValidIndex(SelectedCloudLayerIndex))
+					{
+						return Getter(Stylized->CloudLayers[SelectedCloudLayerIndex]);
+					}
+				}
+			}
+			return Fallback;
+		});
+	};
+
+	auto EditSelectedLayer = [this](TFunction<void(FJWeatherCloudLayerConfig&)> Mutator)
+	{
+		const int32 LayerIdx = SelectedCloudLayerIndex;
+		ApplyModifiedState([LayerIdx, Mutator = MoveTemp(Mutator)](FJWeatherState& State)
+		{
+			FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+			Stylized.bUseProceduralCloudLayers = true;
+			Stylized.EnsureDefaultCloudLayers(LayerIdx + 1);
+			Mutator(Stylized.CloudLayers[LayerIdx]);
+		});
+	};
 
 	ChildSlot
 	[
@@ -1483,7 +1857,7 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 				]
 			]
 
-			// ---- Stylized / Anime Sky ----
+			// ---- Stylized / Procedural Sky & Multi-Layer Clouds ----
 			+ SScrollBox::Slot()
 			.Padding(0.0f, 4.0f, 0.0f, 6.0f)
 			[
@@ -1491,13 +1865,228 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 				+ SVerticalBox::Slot()
 				.AutoHeight()
 				[
-					BuildSectionHeader(LOCTEXT("SectionStylizedSky", "Stylized / Anime Sky"))
+					BuildSectionHeader(LOCTEXT("SectionStylizedSky", "Procedural Sky Styles (7)"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f, 3.0f)
+				[
+					SkyStyleGrid
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
 				[
 					BuildSliderRow(
-						LOCTEXT("StylizedBlend", "Stylized Blend"),
+						LOCTEXT("SkyBandCount", "Sky Bands"),
+						2.0f, 12.0f, 1.0f, 0,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* S = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* F = S->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>()) { return F->SkyBandCount; }
+							}
+							return 5.0f;
+						}),
+						[this](float V) { ApplyModifiedState([V](FJWeatherState& St) { St.FindOrAddFragment<FJWeatherStylizedFragment>().SkyBandCount = FMath::RoundToFloat(FMath::Clamp(V, 2.0f, 12.0f)); }); },
+						LOCTEXT("SkyBandCountTip", "Number of color bands for Toon / Cel Sky styles."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("SkyBandSoftness", "Sky Band Softness"),
+						0.0f, 1.0f, 0.01f, 2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* S = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* F = S->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>()) { return F->SkyBandSoftness; }
+							}
+							return 0.12f;
+						}),
+						[this](float V) { ApplyModifiedState([V](FJWeatherState& St) { St.FindOrAddFragment<FJWeatherStylizedFragment>().SkyBandSoftness = FMath::Clamp(V, 0.0f, 1.0f); }); },
+						LOCTEXT("SkyBandSoftnessTip", "Edge softness between sky color bands (0 = crisp cel, 1 = soft)."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("SkyGradSoft", "Gradient Softness"),
+						0.0f, 1.0f, 0.01f, 2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* S = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* F = S->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>()) { return F->GradientSoftness; }
+							}
+							return 0.35f;
+						}),
+						[this](float V) { ApplyModifiedState([V](FJWeatherState& St) { St.FindOrAddFragment<FJWeatherStylizedFragment>().GradientSoftness = FMath::Clamp(V, 0.0f, 1.0f); }); },
+						LOCTEXT("SkyGradSoftTip", "Horizon-Mid-Zenith gradient transition softness."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("SunDiscInt", "Sun Disc"),
+						0.0f, 3.0f, 0.05f, 2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* S = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* F = S->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>()) { return F->SunDisc; }
+							}
+							return 1.0f;
+						}),
+						[this](float V) { ApplyModifiedState([V](FJWeatherState& St) { St.FindOrAddFragment<FJWeatherStylizedFragment>().SunDisc = FMath::Clamp(V, 0.0f, 3.0f); }); },
+						LOCTEXT("SunDiscIntTip", "Procedural sun disc brightness."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("SunHaloInt", "Sun Halo"),
+						0.0f, 3.0f, 0.05f, 2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* S = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* F = S->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>()) { return F->SunHalo; }
+							}
+							return 0.65f;
+						}),
+						[this](float V) { ApplyModifiedState([V](FJWeatherState& St) { St.FindOrAddFragment<FJWeatherStylizedFragment>().SunHalo = FMath::Clamp(V, 0.0f, 3.0f); }); },
+						LOCTEXT("SunHaloIntTip", "Procedural sun halo ring intensity."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("SunGlowInt", "Sun Glow"),
+						0.0f, 3.0f, 0.05f, 2,
+						TAttribute<float>::CreateLambda([this]() -> float
+						{
+							if (const UJWeatherWorldSubsystem* S = ResolveSubsystem())
+							{
+								if (const FJWeatherStylizedFragment* F = S->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>()) { return F->SunGlow; }
+							}
+							return 0.70f;
+						}),
+						[this](float V) { ApplyModifiedState([V](FJWeatherState& St) { St.FindOrAddFragment<FJWeatherStylizedFragment>().SunGlow = FMath::Clamp(V, 0.0f, 3.0f); }); },
+						LOCTEXT("SunGlowIntTip", "Wide atmospheric sun glow intensity."))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 6.0f, 0.0f, 2.0f)
+				[
+					BuildSectionHeader(LOCTEXT("SectionCloudStack", "Per-Layer Procedural Clouds (14 Shapes x 10 Shaders x 9 Gen)"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(4.0f, 2.0f)
+				[
+					SNew(SCheckBox)
+					.IsChecked_Lambda([this]() -> ECheckBoxState
+					{
+						if (const UJWeatherWorldSubsystem* S = ResolveSubsystem())
+						{
+							if (const FJWeatherStylizedFragment* F = S->GetCurrentGlobalWeather().FindFragment<FJWeatherStylizedFragment>())
+							{
+								return F->bUseProceduralCloudLayers ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+							}
+						}
+						return ECheckBoxState::Unchecked;
+					})
+					.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState)
+					{
+						const bool bEnable = (NewState == ECheckBoxState::Checked);
+						ApplyModifiedState([bEnable](FJWeatherState& St)
+						{
+							FJWeatherStylizedFragment& F = St.FindOrAddFragment<FJWeatherStylizedFragment>();
+							F.bUseProceduralCloudLayers = bEnable;
+							if (bEnable) { F.EnsureDefaultCloudLayers(1); }
+						});
+					})
+					[
+						SNew(STextBlock).Text(LOCTEXT("EnableProceduralLayers", "Use Procedural Multi-Layer Clouds"))
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f, 2.0f)
+				[
+					RenderModeGrid
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f, 2.0f)
+				[
+					LayerSlotGrid
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(4.0f, 3.0f, 4.0f, 1.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.Text(LOCTEXT("LayerShapeHeader", "Layer Cloud Shape (14)"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f, 1.0f)
+				[
+					CloudShapeGrid
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(4.0f, 3.0f, 4.0f, 1.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.Text(LOCTEXT("LayerShaderHeader", "Layer Cloud Shader (10)"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f, 1.0f)
+				[
+					CloudShaderGrid
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(4.0f, 3.0f, 4.0f, 1.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.Text(LOCTEXT("LayerGenHeader", "Layer Generation Method (9)"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f, 1.0f)
+				[
+					GenMethodGrid
+				]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LCov", "Layer Coverage"), 0.0f, 1.0f, 0.01f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shape.Coverage; }, 0.48f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shape.Coverage = FMath::Clamp(V, 0.0f, 1.0f); }); }, LOCTEXT("LCovTip", "Per-layer cloud coverage.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LPuff", "Layer Puff Count"), 1.0f, 32.0f, 1.0f, 0, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return static_cast<float>(L.Shape.PuffCount); }, 8.0f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shape.PuffCount = FMath::Clamp(FMath::RoundToInt(V), 1, 32); }); }, LOCTEXT("LPuffTip", "Per-layer puff count.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LSize", "Layer Size"), 0.15f, 5.0f, 0.05f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shape.Size; }, 1.0f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shape.Size = FMath::Clamp(V, 0.15f, 5.0f); }); }, LOCTEXT("LSizeTip", "Per-layer cloud size.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LRound", "Layer Roundness"), 0.0f, 1.0f, 0.01f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shape.Roundness; }, 0.65f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shape.Roundness = FMath::Clamp(V, 0.0f, 1.0f); }); }, LOCTEXT("LRoundTip", "Per-layer puff roundness.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LAlt", "Layer Altitude (km)"), 0.2f, 20.0f, 0.1f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shape.AltitudeKm; }, 2.4f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shape.AltitudeKm = FMath::Clamp(V, 0.2f, 20.0f); }); }, LOCTEXT("LAltTip", "Per-layer altitude in km.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LBands", "Layer Bands"), 1.0f, 12.0f, 1.0f, 0, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return static_cast<float>(L.Shading.Bands); }, 3.0f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shading.Bands = FMath::Clamp(FMath::RoundToInt(V), 1, 12); }); }, LOCTEXT("LBandsTip", "Per-layer shading band steps.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LSoft", "Layer Softness"), 0.0f, 1.0f, 0.01f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shading.Softness; }, 0.22f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shading.Softness = FMath::Clamp(V, 0.0f, 1.0f); }); }, LOCTEXT("LSoftTip", "Per-layer band & edge softness.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LOutW", "Layer Outline Width"), 0.0f, 1.0f, 0.01f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shading.OutlineWidth; }, 0.0f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shading.OutlineWidth = FMath::Clamp(V, 0.0f, 1.0f); }); }, LOCTEXT("LOutWTip", "Composable outline width on top of any cloud shader.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LRimI", "Layer Rim Intensity"), 0.0f, 3.0f, 0.05f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shading.RimIntensity; }, 0.75f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shading.RimIntensity = FMath::Clamp(V, 0.0f, 3.0f); }); }, LOCTEXT("LRimITip", "Composable rim light intensity on top of any cloud shader.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LRimW", "Layer Rim Width"), 0.05f, 1.0f, 0.01f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shading.RimWidth; }, 0.35f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shading.RimWidth = FMath::Clamp(V, 0.05f, 1.0f); }); }, LOCTEXT("LRimWTip", "Composable rim light width.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LOpa", "Layer Opacity"), 0.0f, 1.0f, 0.01f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shading.Opacity; }, 0.96f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shading.Opacity = FMath::Clamp(V, 0.0f, 1.0f); }); }, LOCTEXT("LOpaTip", "Per-layer opacity.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LSelfShad", "Layer Self-Shadow"), 0.0f, 2.0f, 0.05f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Shading.SelfShadowStrength; }, 0.78f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Shading.SelfShadowStrength = FMath::Clamp(V, 0.0f, 2.0f); }); }, LOCTEXT("LSelfShadTip", "Per-layer self-shadowing strength.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LWind", "Layer Wind Speed"), 0.0f, 50.0f, 0.2f, 1, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Motion.WindSpeed; }, 1.2f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Motion.WindSpeed = FMath::Clamp(V, 0.0f, 50.0f); }); }, LOCTEXT("LWindTip", "Per-layer wind speed.")) ]
+				+ SVerticalBox::Slot().AutoHeight()[ BuildSliderRow(LOCTEXT("LEvo", "Layer Evolution"), 0.0f, 5.0f, 0.05f, 2, GetSelectedLayerFloat([](const FJWeatherCloudLayerConfig& L){ return L.Motion.Evolution; }, 0.25f), [EditSelectedLayer](float V){ EditSelectedLayer([V](FJWeatherCloudLayerConfig& L){ L.Motion.Evolution = FMath::Clamp(V, 0.0f, 5.0f); }); }, LOCTEXT("LEvoTip", "Per-layer evolution rate.")) ]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					BuildSliderRow(
+						LOCTEXT("StylizedBlend", "Legacy Stylized Blend"),
 						0.0f,
 						1.0f,
 						0.01f,

@@ -672,11 +672,20 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	const FJWeatherLightningFragment* LightningFrag = ResolvedState.FindFragment<FJWeatherLightningFragment>();
 	const FJWeatherStylizedFragment* StylizedFrag = ResolvedState.FindFragment<FJWeatherStylizedFragment>();
 
-	// Show photorealistic sky backdrop dome (behind volumetric clouds) unless stylized anime sky takes over.
+	// Show photorealistic sky backdrop dome (behind volumetric clouds) unless stylized/procedural sky dome takes over.
 	if (CurrentSkyRig && CurrentSkyRig->SkyBackdropComponent)
 	{
-		const float StylizedBlend = StylizedFrag ? StylizedFrag->StylizedBlend : 0.0f;
-		const bool bShowBackdrop = (StylizedBlend < 0.5f);
+		const bool bAnyStylized = StylizedFrag && StylizedFrag->IsAnyStylizedSkyOrCloudActive();
+		bool bHasEnabledStylizedModule = false;
+		for (const TObjectPtr<UJWeatherModule>& Module : Subsystem->GetModules())
+		{
+			if (IsValid(Module) && Module->bEnabled && Module->GetClass()->GetName().Contains(TEXT("StylizedSky")))
+			{
+				bHasEnabledStylizedModule = true;
+				break;
+			}
+		}
+		const bool bShowBackdrop = !(bAnyStylized && bHasEnabledStylizedModule);
 		if (CurrentSkyRig->SkyBackdropComponent->GetVisibleFlag() != bShowBackdrop)
 		{
 			CurrentSkyRig->SkyBackdropComponent->SetVisibility(bShowBackdrop);
@@ -838,7 +847,8 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	// Volumetric clouds — single authoritative visibility control (combines opacity & stylized requests).
 	const float VolumetricOpacity = CloudFrag ? FMath::Clamp(CloudFrag->VolumetricCloudOpacity, 0.0f, 1.0f) : 1.0f;
 	const bool bHideCloudForOpacity = CloudFrag && (VolumetricOpacity <= 0.02f);
-	bCloudHiddenByOpacity = bHideCloudForOpacity;
+	const bool bHideForProceduralLayers = StylizedFrag && StylizedFrag->HasActiveProceduralCloudLayers();
+	bCloudHiddenByOpacity = bHideCloudForOpacity || bHideForProceduralLayers;
 	ApplyEffectiveCloudVisibility();
 
 	if (bDriveVolumetricCloudMID && IsValid(CloudMID))

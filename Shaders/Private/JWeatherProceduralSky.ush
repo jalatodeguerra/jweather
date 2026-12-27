@@ -1,0 +1,318 @@
+// Copyright JWeather. All Rights Reserved.
+// 100% Procedural Sky Shading Library (7 Independent Sky Styles + Procedural Moon + Stars + Rainbow).
+// Zero painted, hand-drawn, or brushwork textures.
+
+#pragma once
+
+#ifndef JWEATHER_PROCEDURAL_SKY_USH
+#define JWEATHER_PROCEDURAL_SKY_USH
+
+float JW_SkyHash31(float3 P)
+{
+	float3 H = frac(P * float3(0.1031, 0.1030, 0.0973));
+	H += dot(H, H.yxz + 33.33);
+	return frac((H.x + H.y) * H.z);
+}
+
+float JW_SkyNoise3D(float3 P)
+{
+	float3 I = floor(P);
+	float3 F = frac(P);
+	float3 U = F * F * (3.0 - 2.0 * F);
+
+	float N000 = JW_SkyHash31(I + float3(0, 0, 0));
+	float N100 = JW_SkyHash31(I + float3(1, 0, 0));
+	float N010 = JW_SkyHash31(I + float3(0, 1, 0));
+	float N110 = JW_SkyHash31(I + float3(1, 1, 0));
+	float N001 = JW_SkyHash31(I + float3(0, 0, 1));
+	float N101 = JW_SkyHash31(I + float3(1, 0, 1));
+	float N011 = JW_SkyHash31(I + float3(0, 1, 1));
+	float N111 = JW_SkyHash31(I + float3(1, 1, 1));
+
+	float NX00 = lerp(N000, N100, U.x);
+	float NX10 = lerp(N010, N110, U.x);
+	float NX01 = lerp(N001, N101, U.x);
+	float NX11 = lerp(N011, N111, U.x);
+	float NXY0 = lerp(NX00, NX10, U.y);
+	float NXY1 = lerp(NX01, NX11, U.y);
+	return lerp(NXY0, NXY1, U.z);
+}
+
+float JW_QuantizeBand(float X, float NumBands, float Softness)
+{
+	float B = max(floor(NumBands + 0.5), 2.0);
+	float Scaled = saturate(X) * (B - 1.0);
+	float BaseIdx = floor(Scaled);
+	float Frac = Scaled - BaseIdx;
+	float EdgeW = clamp(Softness * 0.48, 0.004, 0.49);
+	float StepT = smoothstep(0.5 - EdgeW, 0.5 + EdgeW, Frac);
+	return saturate((BaseIdx + StepT) / max(B - 1.0, 1.0));
+}
+
+float3 JW_SampleSky3Stop(float T, float3 HCol, float3 MCol, float3 ZCol, float PosA, float PosB, float Soft)
+{
+	float A = clamp(PosA, 0.02, 0.85);
+	float B = clamp(PosB, A + 0.05, 0.98);
+	float HalfW = clamp(Soft * 0.24 + 0.03, 0.015, 0.35);
+	float MidT = smoothstep(saturate(A - HalfW), saturate(A + HalfW), T);
+	float ZenT = smoothstep(saturate(B - HalfW), saturate(B + HalfW), T);
+	return lerp(lerp(HCol, MCol, MidT), ZCol, ZenT);
+}
+
+// 100% Procedural Moon Disc (zero texture: procedural 3D ALU crater noise + phase terminator + soft halo)
+float4 JW_EvalProceduralMoon(
+	float3 D,
+	float3 MoonDir,
+	float3 MoonColor,
+	float MoonPhase,
+	float MoonSize,
+	float NightFactor,
+	int SkyStyle)
+{
+	float MLen = length(MoonDir);
+	float3 M = (MLen > 1e-4) ? (MoonDir / MLen) : float3(0.0, 0.0, 1.0);
+	float MS = clamp(MoonSize, 0.2, 5.0);
+	float Phase = saturate(MoonPhase);
+	float PhaseVis = saturate((Phase - 0.02) * 25.0);
+	float HorizonMask = saturate(D.z * 8.0 + 0.12);
+	float DiscRad = 0.042 * MS;
+
+	float3 UpRef = (abs(M.z) > 0.95) ? float3(1.0, 0.0, 0.0) : float3(0.0, 0.0, 1.0);
+	float3 RightRaw = cross(UpRef, M);
+	float3 Right = RightRaw / max(length(RightRaw), 1e-5);
+	float3 Up = normalize(cross(M, Right));
+
+	float Facing = dot(D, M);
+	float2 P = float2(dot(D, Right), -dot(D, Up)) / max(DiscRad, 1e-4);
+	float R2 = dot(P, P);
+	float R = sqrt(max(R2, 0.0));
+	float InFront = step(0.4, Facing);
+	float EdgeSharp = clamp(24.0 * MS, 6.0, 80.0);
+	float DiscMask = saturate((1.0 - R) * EdgeSharp) * InFront;
+
+	float3 N = float3(P.x, -P.y, sqrt(saturate(1.0 - R2)));
+	float PhaseAng = (1.0 - Phase) * 3.14159265;
+	float3 L = float3(sin(PhaseAng), 0.0, cos(PhaseAng));
+	float LitRaw = dot(N, L);
+	float Lit = (SkyStyle == 2 || SkyStyle == 3)
+		? smoothstep(-0.02, 0.05, LitRaw)
+		: smoothstep(-0.04, 0.24, LitRaw);
+
+	float Crater1 = JW_SkyNoise3D(N * 4.5 + 1.3);
+	float Crater2 = JW_SkyNoise3D(N * 10.2 + 7.1);
+	float CraterShade = lerp(0.70, 1.15, Crater1 * 0.65 + Crater2 * 0.35);
+	if (SkyStyle == 2 || SkyStyle == 3 || SkyStyle == 6)
+	{
+		CraterShade = lerp(0.86, 1.08, step(0.48, Crater1));
+	}
+
+	float Brightness = lerp(1.5, 3.0, saturate(NightFactor));
+	float3 DiscRGB = MoonColor * (CraterShade * DiscMask * Lit * PhaseVis * HorizonMask * Brightness);
+
+	float Ang = acos(clamp(Facing, -1.0, 1.0));
+	float ScaledAng = Ang / MS;
+	float Halo = (exp(-ScaledAng * ScaledAng * 44.0) * 0.38 + exp(-ScaledAng * ScaledAng * 7.5) * 0.07)
+		* PhaseVis * HorizonMask * lerp(0.22, 1.0, saturate(NightFactor));
+
+	return float4(DiscRGB + MoonColor * Halo, DiscMask * HorizonMask);
+}
+
+// Evaluates all 7 independent Sky Styles (0=Physical, 1=Anime, 2=Toon, 3=CelSky, 4=Gradient, 5=Fantasy, 6=Minimalist)
+float3 JW_EvalProceduralSky(
+	float3 Ray,
+	float3 SkyAtmosLuminance,
+	float3 SunDir,
+	float3 HorizonColor,
+	float3 MiddleColor,
+	float3 ZenithColor,
+	float3 NadirColor,
+	float3 SunDiscColor,
+	float3 SunGlowColor,
+	float SkyStyleF,
+	float HorizonExp,
+	float SkyBandCount,
+	float SkyBandSoftness,
+	float GradPosA,
+	float GradPosB,
+	float GradSoftness,
+	float SunDiscInt,
+	float SunDiscSize,
+	float SunSizeScale,
+	float SunSharpness,
+	float SunHaloInt,
+	float SunGlowInt,
+	float NightFactor,
+	float Storminess,
+	float WeatherTime)
+{
+	float RayLen = length(Ray);
+	float3 D = (RayLen > 1e-5) ? (Ray / RayLen) : float3(0.0, 0.0, 1.0);
+	float SLen = length(SunDir);
+	float3 S = (SLen > 1e-4) ? (SunDir / SLen) : float3(0.0, 0.5, 0.866);
+
+	int SkyStyle = (int)floor(SkyStyleF + 0.5);
+	float Night = saturate(NightFactor);
+	float DayAmt = 1.0 - Night;
+	float Storm = saturate(Storminess);
+	float StormSkyDim = lerp(1.0, 0.50, Storm * DayAmt);
+	float StormSunDim = lerp(1.0, 0.28, Storm);
+
+	// 0: Physical (exact preservation of UE physical SkyAtmosphereViewLuminance)
+	if (SkyStyle == 0)
+	{
+		return max(SkyAtmosLuminance, 0.0) * StormSkyDim;
+	}
+
+	float Elev = saturate(D.z);
+	float SunDot = clamp(dot(D, S), -1.0, 1.0);
+	float SunAng = acos(SunDot);
+	float SS = clamp(SunSizeScale, 0.2, 5.0);
+	float EffSunAng = clamp(SunDiscSize * 1.25 * SS, 0.012, 0.35);
+
+	float3 BaseSky = float3(0.0, 0.0, 0.0);
+	float3 SunContrib = float3(0.0, 0.0, 0.0);
+
+	// 1: Anime — Clean luminous 3-stop Makoto Shinkai cerulean gradient, warm horizon airglow, glowing solar halo & rays
+	if (SkyStyle == 1)
+	{
+		float CurveT = 1.0 - pow(max(1.0 - Elev, 1e-4), max(HorizonExp * 0.62, 0.25));
+		BaseSky = JW_SampleSky3Stop(CurveT, HorizonColor, MiddleColor, ZenithColor, GradPosA, GradPosB, GradSoftness);
+
+		// Luminous horizon airglow & directional sun azimuth bloom
+		float HorizonGlow = exp(-Elev * 6.0) * (0.16 + 0.34 * pow(saturate(SunDot), 2.2));
+		BaseSky += lerp(HorizonColor, SunGlowColor, 0.58) * (HorizonGlow * SunGlowInt * DayAmt);
+
+		// Subtle crisp anime sun disc, warm inner halo, and delicate refractive ring
+		float Disc = 1.0 - smoothstep(EffSunAng * 0.78, EffSunAng * 1.22, SunAng);
+		float InnerHalo = exp(-pow(SunAng / max(EffSunAng * 3.2, 0.02), 1.50)) * 0.95;
+		float RingHalo = exp(-pow((SunAng - EffSunAng * 2.8) / max(EffSunAng * 0.75, 0.015), 2.0)) * 0.42;
+		float WideGlow = exp(-pow(SunAng / max(0.46 * sqrt(SS), 0.12), 1.25)) * 0.48;
+		SunContrib = (SunDiscColor * (Disc * 2.8 * SunDiscInt)
+			+ SunGlowColor * ((InnerHalo + RingHalo) * SunHaloInt + WideGlow * SunGlowInt)) * DayAmt * StormSunDim;
+	}
+	// 2: Toon — Crisp cel-shaded / posterized cartoon color bands with smooth anti-aliased edges + stepped sun glow rings
+	else if (SkyStyle == 2)
+	{
+		float RawT = 1.0 - pow(max(1.0 - Elev, 1e-4), max(HorizonExp * 0.55, 0.25));
+		float BandT = JW_QuantizeBand(RawT, SkyBandCount, clamp(SkyBandSoftness, 0.03, 0.35));
+		float3 ToonH = lerp(HorizonColor, float3(0.68, 0.95, 1.0), 0.22);
+		float3 ToonM = lerp(MiddleColor, float3(0.18, 0.62, 0.98), 0.22);
+		float3 ToonZ = lerp(ZenithColor, float3(0.05, 0.26, 0.78), 0.22);
+		BaseSky = JW_SampleSky3Stop(BandT, ToonH, ToonM, ToonZ, GradPosA, GradPosB, max(GradSoftness * 0.30, 0.04));
+
+		// Concentric stepped cartoon sun rings
+		float SunGlowRaw = exp(-SunAng / max(0.36 * sqrt(SS), 0.10));
+		float SunGlowSteps = JW_QuantizeBand(SunGlowRaw, max(floor(SkyBandCount * 0.75 + 0.5), 3.0), clamp(SkyBandSoftness, 0.03, 0.25));
+		float EdgeW = max(SkyBandSoftness * 0.20, 0.025);
+		float Disc = 1.0 - smoothstep(EffSunAng * (1.0 - EdgeW), EffSunAng * (1.0 + EdgeW), SunAng);
+		float HaloBand = smoothstep(0.32 - EdgeW * 0.5, 0.32 + EdgeW * 0.5, SunGlowRaw) * (1.0 - Disc) * 0.58;
+		SunContrib = (SunDiscColor * (Disc * 2.4 * SunDiscInt)
+			+ SunGlowColor * (HaloBand * SunHaloInt + SunGlowSteps * 0.65 * SunGlowInt)) * DayAmt * StormSunDim;
+	}
+	// 3: Cel Sky — Bold high-contrast graphic comic cel sky with razor-sharp hard steps, bright horizon bar & graphic sun emblem
+	else if (SkyStyle == 3)
+	{
+		float SharpSoft = clamp(SkyBandSoftness * 0.14, 0.004, 0.04);
+		float BandT = JW_QuantizeBand(Elev, max(SkyBandCount - 1.0, 3.0), SharpSoft);
+		float3 VividH = lerp(HorizonColor, float3(0.92, 0.98, 0.92), 0.30);
+		float3 VividM = lerp(MiddleColor, float3(0.08, 0.48, 0.96), 0.28);
+		float3 VividZ = lerp(ZenithColor, float3(0.02, 0.10, 0.48), 0.38);
+		BaseSky = JW_SampleSky3Stop(BandT, VividH, VividM, VividZ, GradPosA, GradPosB, 0.02);
+
+		// Crisp graphic bright horizon accent stripe + secondary thin cel line
+		float HorizonBar = 1.0 - smoothstep(0.055, 0.062, Elev);
+		BaseSky = lerp(BaseSky, float3(0.98, 0.98, 0.90), HorizonBar * 0.72);
+
+		// Hard graphic sun emblem + crisp detached outer cel ring
+		float Disc = 1.0 - smoothstep(EffSunAng * 0.96, EffSunAng * 1.04, SunAng);
+		float OuterRing = (1.0 - smoothstep(EffSunAng * 2.15, EffSunAng * 2.25, SunAng))
+			* smoothstep(EffSunAng * 1.60, EffSunAng * 1.70, SunAng);
+		float OuterAura = (1.0 - smoothstep(EffSunAng * 3.8, EffSunAng * 3.95, SunAng)) * (1.0 - Disc);
+		SunContrib = (SunDiscColor * (Disc * 2.6 * SunDiscInt)
+			+ SunGlowColor * (OuterRing * 1.15 * SunHaloInt + OuterAura * 0.28 * SunGlowInt)) * DayAmt * StormSunDim;
+	}
+	// 4: Gradient — Ultra-silky studio 3-stop artistic gradient with warm peach-apricot horizon lift & dreamy bloom sun
+	else if (SkyStyle == 4)
+	{
+		float3 StudioH = lerp(HorizonColor, float3(1.00, 0.80, 0.66), 0.48 * DayAmt);
+		float3 StudioM = lerp(MiddleColor, float3(0.46, 0.76, 0.96), 0.25 * DayAmt);
+		float3 StudioZ = lerp(ZenithColor, float3(0.14, 0.26, 0.68), 0.25 * DayAmt);
+		BaseSky = JW_SampleSky3Stop(Elev, StudioH, StudioM, StudioZ, GradPosA, GradPosB, max(GradSoftness, 0.42));
+
+		float Disc = 1.0 - smoothstep(EffSunAng * 0.55, EffSunAng * 1.65, SunAng);
+		float SmoothHalo = exp(-SunAng * SunAng / max(EffSunAng * EffSunAng * 24.0, 0.005)) * 0.68;
+		float SmoothGlow = exp(-SunAng * 2.0) * 0.48;
+		SunContrib = (SunDiscColor * (Disc * 2.0 * SunDiscInt)
+			+ lerp(SunGlowColor, float3(1.0, 0.78, 0.58), 0.35) * (SmoothHalo * SunHaloInt + SmoothGlow * SunGlowInt)) * DayAmt * StormSunDim;
+	}
+	// 5: Fantasy — Dreamy amethyst-violet zenith, iridescent aurora curtains, crisp pinpoint circular stars & double halo
+	else if (SkyStyle == 5)
+	{
+		float CurveT = 1.0 - pow(max(1.0 - Elev, 1e-4), max(HorizonExp * 0.52, 0.25));
+		float3 FantH = lerp(HorizonColor, float3(1.00, 0.72, 0.78), 0.48 * DayAmt);
+		float3 FantM = lerp(MiddleColor, float3(0.48, 0.34, 0.86), 0.52 * DayAmt);
+		float3 FantZ = lerp(ZenithColor, float3(0.14, 0.08, 0.42), 0.62 * DayAmt);
+		float3 CoreSky = JW_SampleSky3Stop(CurveT, FantH, FantM, FantZ, GradPosA, GradPosB, max(GradSoftness, 0.32));
+
+		// Flowing procedural aurora / prismatic atmospheric curtains
+		float Az = atan2(D.y, D.x);
+		float WaveA = sin(Az * 3.0 + Elev * 6.5 + WeatherTime * 0.22) * 0.5 + 0.5;
+		float WaveB = cos(Az * 5.0 - Elev * 5.0 - WeatherTime * 0.16) * 0.5 + 0.5;
+		float VeilNoise = JW_SkyNoise3D(D * 3.6 + float3(WeatherTime * 0.04, 0.0, 0.0));
+		float AuroraMask = smoothstep(0.10, 0.48, Elev) * (1.0 - smoothstep(0.68, 0.98, Elev))
+			* smoothstep(0.28, 0.78, WaveA * 0.55 + WaveB * 0.45 + (VeilNoise - 0.5) * 0.45);
+		float3 PrismA = float3(0.32, 0.96, 0.92);
+		float3 PrismB = float3(0.96, 0.38, 0.92);
+		float3 PrismC = float3(1.00, 0.76, 0.38);
+		float3 AuroraCol = lerp(lerp(PrismA, PrismB, WaveA), PrismC, smoothstep(0.0, 0.45, 1.0 - Elev) * 0.55);
+
+		// Crisp circular pinpoint stars (zero square grid artifacts!)
+		float3 StarGrid = D * 115.0;
+		float3 StarCell = floor(StarGrid);
+		float3 StarFrac = frac(StarGrid) - 0.5;
+		float3 StarOff = (float3(
+			JW_SkyHash31(StarCell + float3(1.1, 0.0, 0.0)),
+			JW_SkyHash31(StarCell + float3(0.0, 2.3, 0.0)),
+			JW_SkyHash31(StarCell + float3(0.0, 0.0, 3.7))) - 0.5) * 0.55;
+		float StarDist = length(StarFrac - StarOff);
+		float StarPick = step(0.955, JW_SkyHash31(StarCell + float3(9.7, 4.1, 2.3)));
+		float StarPinpoint = (1.0 - smoothstep(0.025, 0.11, StarDist)) * StarPick;
+		float Shimmer = StarPinpoint * smoothstep(0.20, 0.75, Elev) * lerp(1.15, 1.85, Night);
+
+		BaseSky = CoreSky + AuroraCol * (AuroraMask * lerp(0.42, 0.62, Night)) + float3(1.0, 0.94, 1.0) * Shimmer;
+
+		// Luminous fantasy double solar halo
+		float Disc = 1.0 - smoothstep(EffSunAng * 0.78, EffSunAng * 1.25, SunAng);
+		float Halo1 = exp(-pow((SunAng - EffSunAng * 2.6) / max(EffSunAng * 0.58, 0.015), 2.0)) * 0.95;
+		float Halo2 = exp(-pow((SunAng - EffSunAng * 5.0) / max(EffSunAng * 0.95, 0.025), 2.0)) * 0.55;
+		float WideGlow = exp(-SunAng * 2.0) * 0.60;
+		float3 IridescentHalo = lerp(SunGlowColor, float3(0.96, 0.54, 1.0), 0.42);
+		SunContrib = (SunDiscColor * (Disc * 2.6 * SunDiscInt)
+			+ IridescentHalo * ((Halo1 + Halo2) * SunHaloInt + WideGlow * SunGlowInt)) * DayAmt * StormSunDim;
+	}
+	// 6: Minimalist — Calm architectural desaturated matte pastel wash with crisp geometric sun circle
+	else
+	{
+		float CleanT = smoothstep(0.0, 0.85, Elev);
+		float3 SoftH = lerp(HorizonColor, float3(0.92, 0.91, 0.88), 0.62 * DayAmt);
+		float3 SoftM = lerp(MiddleColor, float3(0.74, 0.80, 0.83), 0.62 * DayAmt);
+		float3 SoftZ = lerp(ZenithColor, float3(0.56, 0.66, 0.74), 0.62 * DayAmt);
+		BaseSky = JW_SampleSky3Stop(CleanT, SoftH, SoftM, SoftZ, 0.26, 0.72, 0.68);
+
+		float Disc = 1.0 - smoothstep(EffSunAng * 0.95, EffSunAng * 1.03, SunAng);
+		float SubtleHalo = exp(-SunAng * SunAng / max(EffSunAng * EffSunAng * 8.0, 0.003)) * 0.14;
+		SunContrib = (lerp(SunDiscColor, float3(1.0, 0.96, 0.88), 0.5) * (Disc * 1.55 * SunDiscInt)
+			+ SunGlowColor * (SubtleHalo * SunHaloInt * 0.45)) * DayAmt * StormSunDim;
+	}
+
+	// Storm atmospheric desaturation & dimming (preserves weather coherence across all 7 styles)
+	float3 StormSlate = lerp(float3(0.16, 0.20, 0.30), float3(0.03, 0.04, 0.09), Night);
+	BaseSky = lerp(BaseSky, StormSlate, Storm * 0.52) * StormSkyDim;
+
+	// Below horizon nadir blend
+	float Below = saturate(-D.z * 4.5);
+	float3 FinalSky = lerp(BaseSky, NadirColor * StormSkyDim, Below) + SunContrib * (1.0 - Below);
+	return FinalSky;
+}
+
+#endif // JWEATHER_PROCEDURAL_SKY_USH

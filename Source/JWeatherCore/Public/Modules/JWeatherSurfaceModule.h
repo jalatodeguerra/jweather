@@ -14,6 +14,8 @@ class UMaterialParameterCollection;
  */
 namespace FJWeatherMPCParams
 {
+	static constexpr int32 MaxGPUCloudLayers = 4;
+
 	// Scalars
 	static const FName JW_Wetness(TEXT("JW_Wetness"));
 	static const FName JW_PuddleLevel(TEXT("JW_PuddleLevel"));
@@ -67,20 +69,43 @@ namespace FJWeatherMPCParams
 	static const FName JW_MoonPhase(TEXT("JW_MoonPhase"));
 	static const FName JW_NightFactor(TEXT("JW_NightFactor"));
 
+	// Procedural Sky & Multi-Layer Cloud Stack Scalars
+	static const FName JW_SkyStyle(TEXT("JW_SkyStyle"));
+	static const FName JW_SkyBandCount(TEXT("JW_SkyBandCount"));
+	static const FName JW_SkyBandSoftness(TEXT("JW_SkyBandSoftness"));
+	static const FName JW_GradientPosA(TEXT("JW_GradientPosA"));
+	static const FName JW_GradientPosB(TEXT("JW_GradientPosB"));
+	static const FName JW_GradientSoftness(TEXT("JW_GradientSoftness"));
+	static const FName JW_SunDiscIntensity(TEXT("JW_SunDiscIntensity"));
+	static const FName JW_SunHaloIntensity(TEXT("JW_SunHaloIntensity"));
+	static const FName JW_SunGlowIntensity(TEXT("JW_SunGlowIntensity"));
+	static const FName JW_UseProceduralCloudLayers(TEXT("JW_UseProceduralCloudLayers"));
+	static const FName JW_CloudRenderMode(TEXT("JW_CloudRenderMode"));
+	static const FName JW_ActiveCloudLayerCount(TEXT("JW_ActiveCloudLayerCount"));
+	static const FName JW_WeatherTimeSeconds(TEXT("JW_WeatherTimeSeconds"));
+
 	// Vectors
 	static const FName JW_WindDirection(TEXT("JW_WindDirection"));
 	static const FName JW_CloudTint(TEXT("JW_CloudTint"));
 	static const FName JW_AtmosphereTint(TEXT("JW_AtmosphereTint"));
 	static const FName JW_LightningColor(TEXT("JW_LightningColor"));
 	static const FName JW_ZenithColor(TEXT("JW_ZenithColor"));
+	static const FName JW_MiddleSkyColor(TEXT("JW_MiddleSkyColor"));
 	static const FName JW_HorizonColor(TEXT("JW_HorizonColor"));
 	static const FName JW_NadirColor(TEXT("JW_NadirColor"));
 	static const FName JW_SunDiscColor(TEXT("JW_SunDiscColor"));
+	static const FName JW_SunGlowColor(TEXT("JW_SunGlowColor"));
 	static const FName JW_CloudLitColor(TEXT("JW_CloudLitColor"));
 	static const FName JW_CloudShadowColor(TEXT("JW_CloudShadowColor"));
 	static const FName JW_SunDirection(TEXT("JW_SunDirection"));
 	static const FName JW_MoonDirection(TEXT("JW_MoonDirection"));
 	static const FName JW_MoonColor(TEXT("JW_MoonColor"));
+
+	// Per-Layer Procedural Cloud Stack Vector Parameter Helpers (Layers 0..3)
+	static FORCEINLINE FName GetCloudLayerParamName(int32 LayerIndex, const TCHAR* Suffix)
+	{
+		return FName(*FString::Printf(TEXT("JW_CL%d_%s"), LayerIndex, Suffix));
+	}
 }
 
 class UMaterialParameterCollectionInstance;
