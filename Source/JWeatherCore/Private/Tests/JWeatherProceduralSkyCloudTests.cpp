@@ -4,16 +4,22 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/SkyLightComponent.h"
 #include "Data/JWeatherBlueprintLibrary.h"
 #include "Data/JWeatherFragment.h"
 #include "Data/JWeatherGameplayTags.h"
 #include "Data/JWeatherPreset.h"
 #include "Data/JWeatherState.h"
 #include "Data/JWeatherTypes.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/World.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "MaterialShared.h"
 #include "Misc/AutomationTest.h"
 #include "Modules/JWeatherSkyAtmosphereModule.h"
@@ -744,6 +750,306 @@ bool FJWeatherProceduralPresetsAndShadersTest::RunTest(const FString& Parameters
 			TestEqual(TEXT("SkyBackdrop.ZeroShaderCompileErrors"), CompileErrors.Num(), 0);
 		}
 #endif
+	}
+
+	return true;
+}
+
+// -----------------------------------------------------------------------------
+// 8. Single Aligned Sun (No Duplicate Suns), Unrelated Lights Untouched & Night Moon Preserved
+// -----------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FJWeatherProceduralSingleAlignedSunTest,
+	"JWeather.Procedural.SingleAlignedSunAndNightMoon",
+	JWeatherProceduralTestHelpers::TestFlags)
+
+bool FJWeatherProceduralSingleAlignedSunTest::RunTest(const FString& Parameters)
+{
+	// Case A: Standard level with ADirectionalLight and NO AJWeatherDefaultSkyRig (TimeProvider == nullptr).
+	// JW_SunDirection MUST align with the level's directional light instead of falling back to hardcoded (0, 0.5, 0.866).
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("JWeatherSingleSunNoRigTest"));
+		TestNotNull(TEXT("NoRigWorld.Valid"), World);
+		if (World)
+		{
+			FActorSpawnParameters SP;
+			SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+			ADirectionalLight* LevelSun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, FRotator(-24.0, -142.0, 0.0), SP);
+			UDirectionalLightComponent* SunComp = LevelSun ? Cast<UDirectionalLightComponent>(LevelSun->GetLightComponent()) : nullptr;
+			TestNotNull(TEXT("NoRig.LevelSunComp"), SunComp);
+			if (SunComp)
+			{
+				SunComp->bAtmosphereSunLight = true;
+				SunComp->AtmosphereSunLightIndex = 0;
+				SunComp->SetIntensity(10.0f);
+				SunComp->SetEnableLightShaftBloom(true);
+			}
+
+			// Unrelated fill directional light (bAtmosphereSunLight = false) — must NEVER be disabled or modified.
+			ADirectionalLight* FillLight = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, FRotator(-45.0, 30.0, 0.0), SP);
+			UDirectionalLightComponent* FillComp = FillLight ? Cast<UDirectionalLightComponent>(FillLight->GetLightComponent()) : nullptr;
+			if (FillComp)
+			{
+				FillComp->bAtmosphereSunLight = false;
+				FillComp->SetIntensity(2.5f);
+				FillComp->SetVisibility(true);
+			}
+
+			World->InitializeActorsForPlay(FURL());
+			World->BeginPlay();
+
+			UJWeatherWorldSubsystem* Sub = World->GetSubsystem<UJWeatherWorldSubsystem>();
+			TestNotNull(TEXT("NoRig.Subsystem"), Sub);
+			if (Sub && SunComp)
+			{
+				auto EnsureMod = [Sub](UClass* C)
+				{
+					for (const TObjectPtr<UJWeatherModule>& M : Sub->GetModules())
+					{
+						if (IsValid(M) && M->IsA(C)) { return M.Get(); }
+					}
+					UJWeatherModule* NewM = NewObject<UJWeatherModule>(Sub, C);
+					Sub->RegisterModule(NewM);
+					return NewM;
+				};
+				EnsureMod(UJWeatherSkyAtmosphereModule::StaticClass());
+				EnsureMod(UJWeatherSurfaceModule::StaticClass());
+
+				FJWeatherState St;
+				St.FindOrAddFragment<FJWeatherStylizedFragment>().SkyStyle = EJWeatherSkyStyle::Anime;
+				Sub->SetWeatherStateImmediate(St);
+				Sub->Tick(0.05f);
+
+				UMaterialParameterCollection* MPC = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/JWeather/Materials/MPC_JWeather.MPC_JWeather"));
+				UMaterialParameterCollectionInstance* MPCInst = MPC ? World->GetParameterCollectionInstance(MPC) : nullptr;
+				TestNotNull(TEXT("NoRig.MPCInstance"), MPCInst);
+				if (MPCInst)
+				{
+					FLinearColor RecordedSunDir = FLinearColor::Black;
+					MPCInst->GetVectorParameterValue(FJWeatherMPCParams::JW_SunDirection, RecordedSunDir);
+					const FVector ExpectedSunDir = (-SunComp->GetForwardVector()).GetSafeNormal();
+					const FVector ActualSunDir(RecordedSunDir.R, RecordedSunDir.G, RecordedSunDir.B);
+					const float AlignDot = FVector::DotProduct(ExpectedSunDir, ActualSunDir.GetSafeNormal());
+					TestTrue(FString::Printf(TEXT("NoRig.SunDirectionAligned (dot=%.4f)"), AlignDot), AlignDot > 0.999f);
+				}
+
+				// Stylized sky suppresses directional sun light-shaft bloom so no duplicate glow appears
+				TestFalse(TEXT("NoRig.StylizedSuppressesLightShaftBloom"), static_cast<bool>(SunComp->bEnableLightShaftBloom));
+
+				// Switching back to Physical sky restores directional sun light-shaft bloom
+				St.FindOrAddFragment<FJWeatherStylizedFragment>().SkyStyle = EJWeatherSkyStyle::Physical;
+				Sub->SetWeatherStateImmediate(St);
+				Sub->Tick(0.05f);
+				TestTrue(TEXT("NoRig.PhysicalRestoresLightShaftBloom"), static_cast<bool>(SunComp->bEnableLightShaftBloom));
+
+				// Unrelated fill directional light was NEVER disabled or altered
+				if (FillComp)
+				{
+					TestTrue(TEXT("NoRig.UnrelatedFillStillVisible"), FillComp->IsVisible());
+					TestEqual(TEXT("NoRig.UnrelatedFillIntensityUntouched"), FillComp->Intensity, 2.5f, 1e-3f);
+				}
+			}
+
+			World->DestroyWorld(false);
+		}
+	}
+
+	// Case B: AJWeatherDefaultSkyRig enforces MoonLightComponent bAtmosphereSunLight == false and preserves night moon lighting.
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("JWeatherSingleSunRigTest"));
+		TestNotNull(TEXT("RigWorld.Valid"), World);
+		if (World)
+		{
+			FActorSpawnParameters SP;
+			SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			AJWeatherDefaultSkyRig* Rig = World->SpawnActor<AJWeatherDefaultSkyRig>(FVector::ZeroVector, FRotator::ZeroRotator, SP);
+			World->InitializeActorsForPlay(FURL());
+			World->BeginPlay();
+
+			TestNotNull(TEXT("Rig.Valid"), Rig);
+			if (Rig && Rig->MoonLightComponent && Rig->SunLightComponent)
+			{
+				// Even if someone accidentally toggled bAtmosphereSunLight on MoonLightComponent, UpdateCelestialTransforms clears it.
+				Rig->MoonLightComponent->SetAtmosphereSunLight(true);
+				Rig->SetTimeOfDayHours(12.0f);
+				TestFalse(TEXT("Rig.MoonNeverEmitsAtmosphereSunDisc"), Rig->MoonLightComponent->IsUsedAsAtmosphereSunLight());
+				TestTrue(TEXT("Rig.SunIsAtmosphereSunLight"), Rig->SunLightComponent->IsUsedAsAtmosphereSunLight());
+
+				// Midnight preserves moon visibility and positive moonlight intensity
+				Rig->SetMoonPhase(1.0f);
+				Rig->SetTimeOfDayHours(0.0f);
+				TestTrue(TEXT("Rig.NightMoonLightVisible"), Rig->MoonLightComponent->GetVisibleFlag());
+				TestTrue(FString::Printf(TEXT("Rig.NightMoonLightIntensityPositive (%.3f)"), Rig->MoonLightComponent->Intensity),
+					Rig->MoonLightComponent->Intensity > 0.5f);
+			}
+
+			World->DestroyWorld(false);
+		}
+	}
+
+	return true;
+}
+
+// -----------------------------------------------------------------------------
+// 9. Storminess End-to-End Propagation (0.0 -> 0.5 -> 1.0) in Physical & Stylized Skies
+// -----------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FJWeatherProceduralStorminessOvercastTest,
+	"JWeather.Procedural.StorminessEndToEndOvercast",
+	JWeatherProceduralTestHelpers::TestFlags)
+
+bool FJWeatherProceduralStorminessOvercastTest::RunTest(const FString& Parameters)
+{
+	// Part A: CPU Sky & Cloud evaluator verifies monotonic darkening, desaturation, overcast cloud growth & sun suppression
+	{
+		const FVector3f SunDir = FVector3f(0.25f, 0.35f, 0.90f).GetSafeNormal(); // midday high sun
+		const FVector3f SkyRay = FVector3f(-0.35f, 0.40f, 0.55f).GetSafeNormal(); // open sky away from sun
+		const FVector3f SunRay = SunDir;
+
+		const EJWeatherSkyStyle StylesToCheck[] = {
+			EJWeatherSkyStyle::Physical,
+			EJWeatherSkyStyle::Anime,
+			EJWeatherSkyStyle::Toon
+		};
+
+		auto ColorSaturation = [](const FLinearColor& C) -> float
+		{
+			const float MaxC = FMath::Max3(C.R, C.G, C.B);
+			const float MinC = FMath::Min3(C.R, C.G, C.B);
+			return (MaxC > 1e-4f) ? ((MaxC - MinC) / MaxC) : 0.0f;
+		};
+
+		for (EJWeatherSkyStyle Style : StylesToCheck)
+		{
+			FJWeatherStylizedFragment Frag;
+			Frag.SkyStyle = Style;
+			Frag.StylizedBlend = (Style == EJWeatherSkyStyle::Physical) ? 0.0f : 1.0f;
+			Frag.bUseTimeOfDayPalettes = false;
+
+			const FLinearColor S0 = FJWeatherProceduralCloudEvaluator::EvaluateSkyStyleRay(SkyRay, SunDir, Frag, 0.0f, 0.0f);
+			const FLinearColor S5 = FJWeatherProceduralCloudEvaluator::EvaluateSkyStyleRay(SkyRay, SunDir, Frag, 0.0f, 0.5f);
+			const FLinearColor S1 = FJWeatherProceduralCloudEvaluator::EvaluateSkyStyleRay(SkyRay, SunDir, Frag, 0.0f, 1.0f);
+
+			TestTrue(FString::Printf(TEXT("Sky[%d].Storm05DarkerThan00 (%.3f < %.3f)"), static_cast<int32>(Style), S5.GetLuminance(), S0.GetLuminance()),
+				S5.GetLuminance() < S0.GetLuminance() * 0.90f);
+			TestTrue(FString::Printf(TEXT("Sky[%d].Storm10DarkerThan05 (%.3f < %.3f)"), static_cast<int32>(Style), S1.GetLuminance(), S5.GetLuminance()),
+				S1.GetLuminance() < S5.GetLuminance() * 0.92f);
+			TestTrue(FString::Printf(TEXT("Sky[%d].Storm10Desaturated (sat %.3f < clear %.3f)"), static_cast<int32>(Style), ColorSaturation(S1), ColorSaturation(S0)),
+				ColorSaturation(S1) < ColorSaturation(S0) * 0.70f);
+
+			const FLinearColor Sun0 = FJWeatherProceduralCloudEvaluator::EvaluateSkyStyleRay(SunRay, SunDir, Frag, 0.0f, 0.0f);
+			const FLinearColor Sun1 = FJWeatherProceduralCloudEvaluator::EvaluateSkyStyleRay(SunRay, SunDir, Frag, 0.0f, 1.0f);
+			TestTrue(FString::Printf(TEXT("Sky[%d].Storm10SuppressesSunDisc (%.3f < %.3f)"), static_cast<int32>(Style), Sun1.GetLuminance(), Sun0.GetLuminance()),
+				Sun1.GetLuminance() < Sun0.GetLuminance() * 0.35f);
+		}
+
+		// Sparse clear cloud layer expands into heavy overcast as Storminess rises 0.0 -> 1.0
+		FJWeatherCloudLayerConfig SparseLayer;
+		SparseLayer.Shape.Shape = EJWeatherCloudShape::ClassicCumulus;
+		SparseLayer.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::PerlinWorley;
+		SparseLayer.Shape.Coverage = 0.16f;
+		SparseLayer.Shape.Seed = 10.0f;
+		SparseLayer.Shading.Shader = EJWeatherCloudShader::Anime;
+
+		const TArray<FVector3f> Rays = JWeatherProceduralTestHelpers::BuildSampleRays();
+		double AlphaSum0 = 0.0, AlphaSum1 = 0.0;
+		for (const FVector3f& R : Rays)
+		{
+			AlphaSum0 += FJWeatherProceduralCloudEvaluator::EvaluateCloudLayerRay(R, SunDir, SparseLayer, EJWeatherCloudRenderMode::Stylized3D, 0.0f, 0.0f).A;
+			AlphaSum1 += FJWeatherProceduralCloudEvaluator::EvaluateCloudLayerRay(R, SunDir, SparseLayer, EJWeatherCloudRenderMode::Stylized3D, 0.0f, 1.0f).A;
+		}
+		TestTrue(FString::Printf(TEXT("Clouds.Storm10ExpandsOvercastCoverage (%.3f > %.3f)"), AlphaSum1, AlphaSum0),
+			AlphaSum1 > AlphaSum0 + 1.5);
+	}
+
+	// Part B: Full world subsystem + SkyAtmosphereModule + SurfaceModule end-to-end test (Immediate / Editor Preview + Runtime Tick + Blending + Return to 0.0)
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("JWeatherStormEndToEndWorld"));
+		TestNotNull(TEXT("StormWorld.Valid"), World);
+		if (World)
+		{
+			FActorSpawnParameters SP;
+			SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			AJWeatherDefaultSkyRig* Rig = World->SpawnActor<AJWeatherDefaultSkyRig>(FVector::ZeroVector, FRotator::ZeroRotator, SP);
+			World->InitializeActorsForPlay(FURL());
+			World->BeginPlay();
+
+			UJWeatherWorldSubsystem* Sub = World->GetSubsystem<UJWeatherWorldSubsystem>();
+			TestNotNull(TEXT("StormWorld.Subsystem"), Sub);
+			if (Sub && Rig && Rig->SunLightComponent && Rig->SkyLightComponent && Rig->SkyAtmosphereComponent)
+			{
+				auto EnsureMod = [Sub](UClass* C)
+				{
+					for (const TObjectPtr<UJWeatherModule>& M : Sub->GetModules())
+					{
+						if (IsValid(M) && M->IsA(C)) { return M.Get(); }
+					}
+					UJWeatherModule* NewM = NewObject<UJWeatherModule>(Sub, C);
+					Sub->RegisterModule(NewM);
+					return NewM;
+				};
+				EnsureMod(UJWeatherSkyAtmosphereModule::StaticClass());
+				EnsureMod(UJWeatherSurfaceModule::StaticClass());
+
+				Rig->bAdvanceTime = false;
+				Rig->SetTimeOfDayHours(12.0f);
+				Sub->RegisterTimeProvider(Rig);
+
+				auto MakeMiddayState = [](float StormVal) -> FJWeatherState
+				{
+					FJWeatherState St;
+					St.FindOrAddFragment<FJWeatherAtmosphereFragment>().SunIntensityMultiplier = 1.0f;
+					FJWeatherCloudFragment& C = St.FindOrAddFragment<FJWeatherCloudFragment>();
+					C.Coverage = 0.10f;
+					C.Density = 0.20f;
+					C.LightAttenuation = StormVal;
+					FJWeatherFogFragment& F = St.FindOrAddFragment<FJWeatherFogFragment>();
+					F.FogDensity = 0.002f;
+					F.FogInscatteringColor = FLinearColor(0.45f, 0.65f, 1.0f, 1.0f);
+					return St;
+				};
+
+				// 1) Storminess = 0.0 (baseline clear midday)
+				Sub->SetWeatherStateImmediate(MakeMiddayState(0.0f));
+				Sub->Tick(0.05f);
+				const float Sun0 = Rig->SunLightComponent->Intensity;
+				const float SkyL0 = Rig->SkyLightComponent->Intensity;
+				const FLinearColor Ray0 = Rig->SkyAtmosphereComponent->RayleighScattering;
+				const float Mie0 = Rig->SkyAtmosphereComponent->MieScatteringScale;
+
+				// 2) Storminess = 0.5 (via weather state blending!)
+				const FJWeatherState Blended05 = FJWeatherState::Blend(MakeMiddayState(0.0f), MakeMiddayState(1.0f), 0.5f);
+				Sub->SetWeatherStateImmediate(Blended05);
+				Sub->Tick(0.05f);
+				const float Sun05 = Rig->SunLightComponent->Intensity;
+				const float SkyL05 = Rig->SkyLightComponent->Intensity;
+
+				// 3) Storminess = 1.0 (heavy storm)
+				Sub->SetWeatherStateImmediate(MakeMiddayState(1.0f));
+				Sub->Tick(0.05f);
+				const float Sun1 = Rig->SunLightComponent->Intensity;
+				const float SkyL1 = Rig->SkyLightComponent->Intensity;
+				const FLinearColor Ray1 = Rig->SkyAtmosphereComponent->RayleighScattering;
+				const float Mie1 = Rig->SkyAtmosphereComponent->MieScatteringScale;
+
+				TestTrue(FString::Printf(TEXT("World.SunAttenuates00to05 (%.2f < %.2f)"), Sun05, Sun0), Sun05 < Sun0 * 0.80f);
+				TestTrue(FString::Printf(TEXT("World.SunAttenuates05to10 (%.2f < %.2f)"), Sun1, Sun05), Sun1 < Sun05 * 0.50f);
+				TestTrue(FString::Printf(TEXT("World.SkyLightDims00to10 (%.2f < %.2f)"), SkyL1, SkyL0), SkyL1 < SkyL0 * 0.60f);
+				TestTrue(FString::Printf(TEXT("World.RayleighDampened (%.4f < %.4f)"), Ray1.GetLuminance(), Ray0.GetLuminance()),
+					Ray1.GetLuminance() < Ray0.GetLuminance() * 0.50f);
+				TestTrue(FString::Printf(TEXT("World.MieHazeBoosted (%.5f > %.5f)"), Mie1, Mie0), Mie1 > Mie0 * 2.0f);
+
+				// 4) Smooth return to Storminess = 0.0 restores clear sky values cleanly
+				Sub->SetWeatherStateImmediate(MakeMiddayState(0.0f));
+				Sub->Tick(0.05f);
+				TestEqual(TEXT("World.SunRestoredAt00"), Rig->SunLightComponent->Intensity, Sun0, 1e-2f);
+				TestEqual(TEXT("World.SkyLightRestoredAt00"), Rig->SkyLightComponent->Intensity, SkyL0, 1e-2f);
+				TestEqual(TEXT("World.MieRestoredAt00"), Rig->SkyAtmosphereComponent->MieScatteringScale, Mie0, 1e-4f);
+			}
+
+			World->DestroyWorld(false);
+		}
 	}
 
 	return true;

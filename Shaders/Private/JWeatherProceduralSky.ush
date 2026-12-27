@@ -121,6 +121,7 @@ float4 JW_EvalProceduralMoon(
 float3 JW_EvalProceduralSky(
 	float3 Ray,
 	float3 SkyAtmosLuminance,
+	float3 SkyAtmosSunDisk,
 	float3 SunDir,
 	float3 HorizonColor,
 	float3 MiddleColor,
@@ -154,16 +155,34 @@ float3 JW_EvalProceduralSky(
 	float Night = saturate(NightFactor);
 	float DayAmt = 1.0 - Night;
 	float Storm = saturate(Storminess);
-	float StormSkyDim = lerp(1.0, 0.50, Storm * DayAmt);
-	float StormSunDim = lerp(1.0, 0.28, Storm);
+	// Smooth storm curve: 0.0 for Storminess <= 0.05 (preserves clear sky untouched), smooth overcast progression 0.5 -> 1.0
+	float StormCurve = smoothstep(0.05, 1.0, Storm);
+	float StormSkyDim = lerp(1.0, 0.52, StormCurve * DayAmt);
+	float StormSunDim = pow(max(1.0 - StormCurve, 0.0), 2.2);
+	float Elev = saturate(D.z);
 
-	// 0: Physical (exact preservation of UE physical SkyAtmosphereViewLuminance)
+	// 0: Physical (exact preservation of UE physical SkyAtmosphereViewLuminance + single aligned SkyAtmosphereLightDiskLuminance at Storm=0,
+	//    smoothly desaturating into brooding overcast slate with subtle stratus cloud billows at high Storminess)
 	if (SkyStyle == 0)
 	{
-		return max(SkyAtmosLuminance, 0.0) * StormSkyDim;
+		float3 PhysBase = max(SkyAtmosLuminance, 0.0) + max(SkyAtmosSunDisk, 0.0) * (DayAmt * StormSunDim);
+		if (StormCurve > 0.001)
+		{
+			float Lum = dot(PhysBase, float3(0.2126, 0.7152, 0.0722));
+			float3 Desat = float3(Lum, Lum, Lum) * float3(0.90, 0.94, 1.02);
+			float3 StormZen = lerp(float3(0.07, 0.09, 0.13), float3(0.012, 0.016, 0.028), Night);
+			float3 StormHor = lerp(float3(0.19, 0.22, 0.27), float3(0.028, 0.036, 0.058), Night);
+			float3 OvercastGrad = lerp(StormHor, StormZen, pow(Elev, 0.62));
+			float2 CloudP = D.xy / max(D.z + 0.18, 0.18);
+			float Billow = JW_SkyNoise3D(float3(CloudP * 1.15, WeatherTime * 0.015)) * 0.65
+				+ JW_SkyNoise3D(float3(CloudP * 2.75 + 3.1, WeatherTime * 0.025)) * 0.35;
+			float3 OvercastDeck = OvercastGrad * lerp(0.76, 1.24, smoothstep(0.25, 0.80, Billow));
+			float3 Mixed = lerp(PhysBase, Desat, StormCurve * 0.72) * StormSkyDim;
+			float BelowP = saturate(-D.z * 4.5);
+			return lerp(lerp(Mixed, OvercastDeck, StormCurve * 0.84 * (1.0 - BelowP * 0.6)), NadirColor * StormSkyDim, BelowP * 0.35);
+		}
+		return PhysBase;
 	}
-
-	float Elev = saturate(D.z);
 	float SunDot = clamp(dot(D, S), -1.0, 1.0);
 	float SunAng = acos(SunDot);
 	float SS = clamp(SunSizeScale, 0.2, 5.0);
@@ -178,9 +197,9 @@ float3 JW_EvalProceduralSky(
 		float CurveT = 1.0 - pow(max(1.0 - Elev, 1e-4), max(HorizonExp * 0.62, 0.25));
 		BaseSky = JW_SampleSky3Stop(CurveT, HorizonColor, MiddleColor, ZenithColor, GradPosA, GradPosB, GradSoftness);
 
-		// Luminous horizon airglow & directional sun azimuth bloom
+		// Luminous horizon airglow & directional sun azimuth bloom (attenuated during storms)
 		float HorizonGlow = exp(-Elev * 6.0) * (0.16 + 0.34 * pow(saturate(SunDot), 2.2));
-		BaseSky += lerp(HorizonColor, SunGlowColor, 0.58) * (HorizonGlow * SunGlowInt * DayAmt);
+		BaseSky += lerp(HorizonColor, SunGlowColor, 0.58) * (HorizonGlow * SunGlowInt * DayAmt * lerp(1.0, 0.15, StormCurve));
 
 		// Subtle crisp anime sun disc, warm inner halo, and delicate refractive ring
 		float Disc = 1.0 - smoothstep(EffSunAng * 0.78, EffSunAng * 1.22, SunAng);
@@ -279,7 +298,7 @@ float3 JW_EvalProceduralSky(
 		float StarPinpoint = (1.0 - smoothstep(0.025, 0.11, StarDist)) * StarPick;
 		float Shimmer = StarPinpoint * smoothstep(0.20, 0.75, Elev) * lerp(1.15, 1.85, Night);
 
-		BaseSky = CoreSky + AuroraCol * (AuroraMask * lerp(0.42, 0.62, Night)) + float3(1.0, 0.94, 1.0) * Shimmer;
+		BaseSky = CoreSky + (AuroraCol * (AuroraMask * lerp(0.42, 0.62, Night)) + float3(1.0, 0.94, 1.0) * Shimmer) * lerp(1.0, 0.12, StormCurve);
 
 		// Luminous fantasy double solar halo
 		float Disc = 1.0 - smoothstep(EffSunAng * 0.78, EffSunAng * 1.25, SunAng);
@@ -305,9 +324,19 @@ float3 JW_EvalProceduralSky(
 			+ SunGlowColor * (SubtleHalo * SunHaloInt * 0.45)) * DayAmt * StormSunDim;
 	}
 
-	// Storm atmospheric desaturation & dimming (preserves weather coherence across all 7 styles)
-	float3 StormSlate = lerp(float3(0.16, 0.20, 0.30), float3(0.03, 0.04, 0.09), Night);
-	BaseSky = lerp(BaseSky, StormSlate, Storm * 0.52) * StormSkyDim;
+	// Storm atmospheric desaturation, darkening & brooding overcast slate (zero effect at Storminess <= 0.05)
+	if (StormCurve > 0.001)
+	{
+		float SkyLum = dot(BaseSky, float3(0.2126, 0.7152, 0.0722));
+		float3 DesatBase = lerp(BaseSky, float3(SkyLum, SkyLum, SkyLum) * float3(0.90, 0.94, 1.02), StormCurve * 0.85);
+		float3 StormZen = lerp(float3(0.08, 0.10, 0.15), float3(0.015, 0.020, 0.038), Night);
+		float3 StormHor = lerp(float3(0.22, 0.25, 0.31), float3(0.032, 0.042, 0.068), Night);
+		float OvercastT = (SkyStyle == 2 || SkyStyle == 3)
+			? JW_QuantizeBand(pow(Elev, 0.65), max(SkyBandCount - 1.0, 3.0), clamp(SkyBandSoftness, 0.02, 0.25))
+			: pow(Elev, 0.65);
+		float3 StormSlate = lerp(StormHor, StormZen, OvercastT);
+		BaseSky = lerp(DesatBase, StormSlate, StormCurve * 0.82) * lerp(1.0, 0.62, StormCurve * DayAmt);
+	}
 
 	// Below horizon nadir blend
 	float Below = saturate(-D.z * 4.5);

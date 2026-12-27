@@ -49,6 +49,7 @@
 #include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSine.h"
+#include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
 #include "Materials/MaterialExpressionSkyAtmosphereViewLuminance.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureObject.h"
@@ -692,6 +693,7 @@ namespace JWeatherStarterContentInternal
 		"float KeyDot = saturate(dot(D, KeyDir));\n"
 		"float Horizon = saturate(D.z * 5.0);\n"
 		"float Storminess = saturate(CloudLightAttenuation);\n"
+		"float StormCurve = smoothstep(0.05, 1.0, Storminess);\n"
 		"float Seed = clamp(CloudVariationSeed, 0.0, 100.0);\n"
 		"float RotAngle = Seed * 1.73205;\n"
 		"float CR = cos(RotAngle);\n"
@@ -740,11 +742,12 @@ namespace JWeatherStarterContentInternal
 		"float TowVal = saturate(TowOct1 * 0.70 + TowOct2 * 0.42 - 0.04);\n"
 		"float AnvVal = Texture2DSample(AnvilTex, AnvilTexSampler, AnvUV).r;\n"
 		"float CumVal = Texture2DSample(CumulusTex, CumulusTexSampler, CumUV).r;\n"
-		"float EffCov = saturate(CloudCoverage + Storminess * 0.20);\n"
+		"float EffCov = lerp(CloudCoverage, max(CloudCoverage, 0.92), StormCurve * 0.85);\n"
 		"float CovGate = saturate(EffCov * 20.0);\n"
 		"float Thresh = max(lerp(0.76, 0.14, EffCov), 0.12);\n"
 		"float MackThresh = max(lerp(0.76, 0.14, max(EffCov, saturate(MackerelWeight) * 0.55)), 0.12);\n"
-		"float EffAnvilW = saturate(AnvilStormWeight + Storminess * 0.28);\n"
+		"float EffStratusW = max(saturate(StratusWeight), StormCurve * 0.88);\n"
+		"float EffAnvilW = saturate(AnvilStormWeight + StormCurve * 0.35);\n"
 		"float EffAnvilCov = max(EffCov, EffAnvilW * 0.65);\n"
 		"float AnvilThresh = max(lerp(0.74, 0.14, EffAnvilCov), 0.12);\n"
 		"float AnvilGate = saturate(EffAnvilCov * 10.0);\n"
@@ -782,7 +785,7 @@ namespace JWeatherStarterContentInternal
 		"float3 MackRGB = lerp(ShadowCol, LitCol, lerp(0.28, 1.0, MackShade)) + RimCol * (SunFwd * 0.45 * RimBoost);\n"
 		"Premul = MackRGB * MackA + Premul * (1.0 - MackA);\n"
 		"OutA = MackA + OutA * (1.0 - MackA);\n"
-		"float StratA = smoothstep(Thresh - 0.28, Thresh + 0.30, StratVal) * saturate(StratusWeight) * Horizon * 0.84 * CovGate;\n"
+		"float StratA = smoothstep(Thresh - 0.28, Thresh + 0.30, StratVal) * EffStratusW * Horizon * 0.92 * CovGate;\n"
 		"float StratShade = pow(max(saturate(StratVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
 		"float3 StratRGB = lerp(ShadowCol * 0.82, LitCol * 0.90, StratShade) + RimCol * (SunFwd * 0.25 * RimBoost);\n"
 		"Premul = StratRGB * StratA + Premul * (1.0 - StratA);\n"
@@ -3644,6 +3647,8 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 	// Global MPC parameter reads
 	UMaterialExpressionCollectionParameter* SunDirRaw =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDirection, -2400, -160);
+	UMaterialExpressionCollectionParameter* SunSizeParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunSize, -2400, -80);
 	UMaterialExpressionCollectionParameter* MoonDirRaw =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonDirection, -2400, 20);
 	UMaterialExpressionCollectionParameter* MoonColorRaw =
@@ -3704,9 +3709,23 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 	UMaterialExpressionComponentMask* MoonColorRGB = AddMaterialComponentMask(Mat, MoonColorRaw, true, true, true, false, -2140, 180);
 	UMaterialExpressionComponentMask* CloudTintRGB = AddMaterialComponentMask(Mat, CloudTintRaw, true, true, true, false, -2140, 2540);
 
-	// 1. Physical Sky Atmosphere Base (renders behind UE 5.9 Volumetric Clouds)
+	// 1. Physical Sky Atmosphere Base + Single Aligned Physical Sun Disk (LightIndex = 0, locked to Scene.AtmosphereLights[0])
 	UMaterialExpressionSkyAtmosphereViewLuminance* SkyAtmos =
 		AddMaterialExpression<UMaterialExpressionSkyAtmosphereViewLuminance>(Mat, -420, -760);
+
+	UMaterialExpressionClamp* SunSizeClamped = AddMaterialExpression<UMaterialExpressionClamp>(Mat, -1260, -640);
+	SunSizeClamped->Input.Connect(0, SunSizeParam);
+	SunSizeClamped->MinDefault = 0.2f;
+	SunSizeClamped->MaxDefault = 5.0f;
+
+	UMaterialExpressionMultiply* SunDiskDiameterDeg = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, -1040, -640);
+	SunDiskDiameterDeg->A.Connect(0, SunSizeClamped);
+	SunDiskDiameterDeg->ConstB = 1.4f;
+
+	UMaterialExpressionSkyAtmosphereLightDiskLuminance* SunDiskLum =
+		AddMaterialExpression<UMaterialExpressionSkyAtmosphereLightDiskLuminance>(Mat, -720, -640);
+	SunDiskLum->LightIndex = 0;
+	SunDiskLum->DiskAngularDiameterOverride.Connect(0, SunDiskDiameterDeg);
 
 	// 2. Textured Moon Disc with scalable JW_MoonSize (0.2..5.0) and crisp phase shading (zero dark ball)
 	const FCustomPinArg MoonUVInputs[] = {
@@ -3801,17 +3820,43 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 	UMaterialExpressionCustom* CloudsShadeExpr = AddCustomExpression(
 		Mat, TEXT("BackdropMultiClouds"), CMOT_Float4, GBackdropCloudsShadeHLSL, CloudShadeInputs, -420, 1680);
 
-	// Final Composite -> EmissiveColor (gently dim daytime sky luminance during storms; clouds cover stars/skybox/moon/rainbow)
+	// Final Composite -> EmissiveColor (single aligned physical sun disk; smooth overcast desaturation & brooding storm deck at high Storminess)
 	static constexpr const TCHAR* CompositeHLSL = TEXT(
+		"float RayLen = length(Ray);\n"
+		"float3 D = (RayLen > 1e-5) ? (Ray / RayLen) : float3(0.0, 0.0, 1.0);\n"
+		"float Night = saturate(NightFactor);\n"
+		"float DayAmt = 1.0 - Night;\n"
 		"float Storminess = saturate(CloudLightAttenuation);\n"
-		"float StormSkyDim = lerp(1.0, 0.52, Storminess * (1.0 - saturate(NightFactor)));\n"
-		"float3 SkyBase = max(SkyAtmos, 0.0) * StormSkyDim + Stars * saturate(1.0 - MoonOcc);\n"
+		"float StormCurve = smoothstep(0.05, 1.0, Storminess);\n"
+		"float StormSkyDim = lerp(1.0, 0.52, StormCurve * DayAmt);\n"
+		"float StormSunVis = pow(max(1.0 - StormCurve, 0.0), 2.2);\n"
+		"float3 PhysSky = max(SkyAtmos, 0.0) + max(SunDiskLum, 0.0) * (DayAmt * StormSunVis);\n"
+		"if (StormCurve > 0.001)\n"
+		"{\n"
+		"    float Elev = saturate(D.z);\n"
+		"    float Lum = dot(PhysSky, float3(0.2126, 0.7152, 0.0722));\n"
+		"    float3 Desat = float3(Lum, Lum, Lum) * float3(0.90, 0.94, 1.02);\n"
+		"    float3 StormZen = lerp(float3(0.07, 0.09, 0.13), float3(0.012, 0.016, 0.028), Night);\n"
+		"    float3 StormHor = lerp(float3(0.19, 0.22, 0.27), float3(0.028, 0.036, 0.058), Night);\n"
+		"    float3 OvercastGrad = lerp(StormHor, StormZen, pow(Elev, 0.62));\n"
+		"    float2 P = D.xy / max(D.z + 0.18, 0.18);\n"
+		"    float W1 = sin(P.x * 2.1 + cos(P.y * 1.9 + Time * 0.04)) * 0.5 + 0.5;\n"
+		"    float W2 = cos(P.y * 3.7 - sin(P.x * 3.1 - Time * 0.05)) * 0.5 + 0.5;\n"
+		"    float3 OvercastDeck = OvercastGrad * lerp(0.76, 1.24, saturate(W1 * 0.62 + W2 * 0.38));\n"
+		"    float3 Dimmed = lerp(PhysSky, Desat, StormCurve * 0.72) * StormSkyDim;\n"
+		"    PhysSky = lerp(Dimmed, OvercastDeck, StormCurve * 0.84 * saturate(D.z * 6.0 + 0.25));\n"
+		"}\n"
+		"float3 SkyBase = PhysSky + Stars * (saturate(1.0 - MoonOcc) * lerp(1.0, 0.10, StormCurve));\n"
 		"float3 OptBox = SkyboxRGB * max(SkyboxExposure, 0.0);\n"
-		"float3 Blended = lerp(SkyBase, OptBox, saturate(SkyboxBlend)) + MoonRGB + Rainbow;\n"
-		"return lerp(Blended, Clouds.rgb, saturate(Clouds.a * saturate(PaintedCloudOpacity)));"
+		"float3 Blended = lerp(SkyBase, OptBox, saturate(SkyboxBlend)) + MoonRGB * lerp(1.0, 0.25, StormCurve) + Rainbow * (1.0 - StormCurve * 0.85);\n"
+		"float EffCloudOpacity = max(saturate(PaintedCloudOpacity), StormCurve * 0.78);\n"
+		"return lerp(Blended, Clouds.rgb, saturate(Clouds.a * EffCloudOpacity));"
 	);
 	const FCustomPinArg CompositeInputs[] = {
+		{ TEXT("Ray"), Ray, 0 },
+		{ TEXT("Time"), TimeExpr, 0 },
 		{ TEXT("SkyAtmos"), SkyAtmos, 0 },
+		{ TEXT("SunDiskLum"), SunDiskLum, 0 },
 		{ TEXT("Stars"), ProceduralStarsExpr, 0 },
 		{ TEXT("MoonOcc"), MoonOcc, 0 },
 		{ TEXT("SkyboxRGB"), OptionalSkyboxSample, 0 },
@@ -3882,9 +3927,22 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 	UMaterialExpressionTime* TimeExpr = AddMaterialExpression<UMaterialExpressionTime>(Mat, -2600, 1280);
 	TimeExpr->bIgnorePause = false;
 
-	// Physical sky luminance input (used when SkyStyle == Physical so Physical Sky + Procedural Clouds works!)
+	// Physical sky luminance & aligned physical sun disk (used ONLY when SkyStyle == Physical so Physical Sky + Procedural Clouds has 1 aligned sun!)
 	UMaterialExpressionSkyAtmosphereViewLuminance* SkyAtmos =
 		AddMaterialExpression<UMaterialExpressionSkyAtmosphereViewLuminance>(Mat, -2180, -1100);
+	UMaterialExpressionCollectionParameter* SunSizeScaleParamEarly =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunSize, -2600, -1240);
+	UMaterialExpressionClamp* AnimeSunSizeClamped = AddMaterialExpression<UMaterialExpressionClamp>(Mat, -2380, -1240);
+	AnimeSunSizeClamped->Input.Connect(0, SunSizeScaleParamEarly);
+	AnimeSunSizeClamped->MinDefault = 0.2f;
+	AnimeSunSizeClamped->MaxDefault = 5.0f;
+	UMaterialExpressionMultiply* AnimeSunDiskDiam = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, -2180, -1240);
+	AnimeSunDiskDiam->A.Connect(0, AnimeSunSizeClamped);
+	AnimeSunDiskDiam->ConstB = 1.4f;
+	UMaterialExpressionSkyAtmosphereLightDiskLuminance* AnimeSunDiskLum =
+		AddMaterialExpression<UMaterialExpressionSkyAtmosphereLightDiskLuminance>(Mat, -1960, -1240);
+	AnimeSunDiskLum->LightIndex = 0;
+	AnimeSunDiskLum->DiskAngularDiameterOverride.Connect(0, AnimeSunDiskDiam);
 
 	// Global Sky & Scene MPC parameters
 	UMaterialExpressionCollectionParameter* ZenithRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_ZenithColor, -2600, -760);
@@ -3942,7 +4000,7 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 	static const TCHAR* SkyIncludes[] = { TEXT("/Plugin/JWeather/Private/JWeatherProceduralSky.ush") };
 	static constexpr const TCHAR* CallProceduralSkyHLSL = TEXT(
 		"return JW_EvalProceduralSky(\n"
-		"    Ray, SkyAtmos, SunDir,\n"
+		"    Ray, SkyAtmos, SkyAtmosSunDisk, SunDir,\n"
 		"    HorizonColor, MiddleColor, ZenithColor, NadirColor,\n"
 		"    SunDiscColor, SunGlowColor,\n"
 		"    SkyStyle, HorizonExp, SkyBandCount, SkyBandSoftness,\n"
@@ -3954,6 +4012,7 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 	const FCustomPinArg SkyBaseInputs[] = {
 		{ TEXT("Ray"), Ray, 0 },
 		{ TEXT("SkyAtmos"), SkyAtmos, 0 },
+		{ TEXT("SkyAtmosSunDisk"), AnimeSunDiskLum, 0 },
 		{ TEXT("SunDir"), SunDirRGB, 0 },
 		{ TEXT("HorizonColor"), HorizonColor, 0 },
 		{ TEXT("MiddleColor"), MiddleColor, 0 },
@@ -4051,9 +4110,10 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 	// 7. Single-loop 4-Layer 100% Procedural Cloud Stack (keeps compiled HLSL compact & fast on both SM5 and SM6!)
 	static const TCHAR* CloudIncludes[] = { TEXT("/Plugin/JWeather/Private/JWeatherProceduralClouds.ush") };
 	static constexpr const TCHAR* CallCloudStackHLSL = TEXT(
-		"float3 Behind = SkyBase + Stars * saturate(1.0 - MoonOcc);\n"
+		"float StormCurve = smoothstep(0.05, 1.0, saturate(Storminess));\n"
+		"float3 Behind = SkyBase + Stars * (saturate(1.0 - MoonOcc) * lerp(1.0, 0.10, StormCurve));\n"
 		"float3 OptBox = SkyboxRGB * max(SkyboxExposure, 0.0);\n"
-		"float3 Result = lerp(Behind, OptBox, saturate(SkyboxBlend)) + MoonRGB + Rainbow;\n"
+		"float3 Result = lerp(Behind, OptBox, saturate(SkyboxBlend)) + MoonRGB * lerp(1.0, 0.25, StormCurve) + Rainbow * (1.0 - StormCurve * 0.85);\n"
 		"[branch] if (UseProcLayers > 0.5)\n"
 		"{\n"
 		"    float4 MetaArr[4]    = { L0_Meta,    L1_Meta,    L2_Meta,    L3_Meta };\n"
@@ -4084,6 +4144,16 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 		"            Result = lerp(Result, LayerRGBA.rgb, saturate(LayerRGBA.a));\n"
 		"        }\n"
 		"    }\n"
+		"}\n"
+		"else if (StormCurve > 0.001)\n"
+		"{\n"
+		"    float3 D = normalize(Ray);\n"
+		"    float Horizon = smoothstep(0.02, 0.22, D.z);\n"
+		"    float2 P = D.xy / max(D.z + 0.16, 0.16);\n"
+		"    float N = JW_CloudFbm3D(float3(P * 0.65, 0.45));\n"
+		"    float DeckA = smoothstep(lerp(0.68, 0.22, StormCurve), lerp(0.88, 0.62, StormCurve), N) * StormCurve * 0.85 * Horizon;\n"
+		"    float3 StormCol = lerp(lerp(float3(0.09, 0.11, 0.16), float3(0.30, 0.34, 0.42), N), float3(0.03, 0.04, 0.08), saturate(NightFactor));\n"
+		"    Result = lerp(Result, StormCol, DeckA);\n"
 		"}\n"
 		"return Result;"
 	);

@@ -331,6 +331,10 @@ void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
 
 	if (MoonLightComponent)
 	{
+		if (MoonLightComponent->IsUsedAsAtmosphereSunLight())
+		{
+			MoonLightComponent->SetAtmosphereSunLight(false);
+		}
 		MoonLightComponent->SetWorldRotation((-MoonDir).Rotation());
 		if (!bDrivenByWeatherModule)
 		{
@@ -378,7 +382,7 @@ float AJWeatherDefaultSkyRig::GetTimeOfDayHours_Implementation() const
 
 FVector AJWeatherDefaultSkyRig::GetSunDirection_Implementation() const
 {
-	if (SunLightComponent)
+	if (SunLightComponent && SunLightComponent->IsRegistered())
 	{
 		const FVector Forward = SunLightComponent->GetForwardVector();
 		if (!Forward.IsNearlyZero())

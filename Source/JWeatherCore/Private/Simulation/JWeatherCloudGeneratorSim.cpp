@@ -1020,6 +1020,10 @@ FLinearColor FJWeatherProceduralCloudEvaluator::EvaluateCloudLayerRay(
 		return FLinearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	}
 
+	const float StormCurve = FMath::SmoothStep(0.05f, 1.0f, FMath::Clamp(Storminess, 0.0f, 1.0f));
+	FJWeatherCloudLayerConfig EffectiveLayer = Layer;
+	EffectiveLayer.Shape.Coverage = FMath::Lerp(Layer.Shape.Coverage, FMath::Max(Layer.Shape.Coverage, 0.90f), StormCurve * 0.80f);
+
 	const float InvZ = 1.0f / FMath::Max(D.Z, 0.14f);
 	const FVector3f BaseP(D.X * InvZ * 1.6f, D.Y * InvZ * 1.6f, 0.45f);
 
@@ -1030,12 +1034,12 @@ FLinearColor FJWeatherProceduralCloudEvaluator::EvaluateCloudLayerRay(
 
 	if (RenderMode == EJWeatherCloudRenderMode::Procedural2DLayers)
 	{
-		const float CenterD = EvaluateShapeDensity(Layer.Shape.Shape, BaseP, 0.48f, Layer, OptionalCA, OptionalVoxels);
-		const float SunOffsetD = EvaluateShapeDensity(Layer.Shape.Shape, BaseP + S * 0.22f, 0.58f, Layer, OptionalCA, OptionalVoxels);
-		const float Dx = EvaluateShapeDensity(Layer.Shape.Shape, BaseP + FVector3f(0.12f, 0.0f, 0.0f), 0.48f, Layer, OptionalCA, OptionalVoxels) - CenterD;
-		const float Dy = EvaluateShapeDensity(Layer.Shape.Shape, BaseP + FVector3f(0.0f, 0.12f, 0.0f), 0.48f, Layer, OptionalCA, OptionalVoxels) - CenterD;
+		const float CenterD = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, BaseP, 0.48f, EffectiveLayer, OptionalCA, OptionalVoxels);
+		const float SunOffsetD = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, BaseP + S * 0.22f, 0.58f, EffectiveLayer, OptionalCA, OptionalVoxels);
+		const float Dx = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, BaseP + FVector3f(0.12f, 0.0f, 0.0f), 0.48f, EffectiveLayer, OptionalCA, OptionalVoxels) - CenterD;
+		const float Dy = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, BaseP + FVector3f(0.0f, 0.12f, 0.0f), 0.48f, EffectiveLayer, OptionalCA, OptionalVoxels) - CenterD;
 		AccumAlpha = CenterD;
-		SunLight = FMath::Clamp(1.0f - SunOffsetD * Layer.Shading.SelfShadowStrength * 0.85f + CenterD * 0.25f, 0.0f, 1.0f);
+		SunLight = FMath::Clamp(1.0f - SunOffsetD * EffectiveLayer.Shading.SelfShadowStrength * 0.85f + CenterD * 0.25f, 0.0f, 1.0f);
 		HeightGrad = FMath::Clamp(CenterD * 0.85f + 0.15f, 0.0f, 1.0f);
 		Normal3D = FVector3f(-Dx * 3.0f, -Dy * 3.0f, 0.8f).GetSafeNormal();
 	}
@@ -1050,11 +1054,11 @@ FLinearColor FJWeatherProceduralCloudEvaluator::EvaluateCloudLayerRay(
 		{
 			const float H = (static_cast<float>(i) + 0.5f) / static_cast<float>(Steps);
 			const FVector3f SampleP(BaseP.X * (1.0f + H * 0.12f), BaseP.Y * (1.0f + H * 0.12f), H);
-			const float Dens = EvaluateShapeDensity(Layer.Shape.Shape, SampleP, H, Layer, OptionalCA, OptionalVoxels);
+			const float Dens = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, SampleP, H, EffectiveLayer, OptionalCA, OptionalVoxels);
 			if (Dens > 0.01f)
 			{
-				const float ShadowSample = EvaluateShapeDensity(Layer.Shape.Shape, SampleP + S * 0.25f, FMath::Clamp(H + 0.18f, 0.0f, 1.0f), Layer, OptionalCA, OptionalVoxels);
-				const float StepLight = FMath::Clamp(FMath::Exp(-ShadowSample * (1.2f + Layer.Shading.SelfShadowStrength * 1.4f)) * 0.72f + H * 0.35f, 0.0f, 1.0f);
+				const float ShadowSample = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, SampleP + S * 0.25f, FMath::Clamp(H + 0.18f, 0.0f, 1.0f), EffectiveLayer, OptionalCA, OptionalVoxels);
+				const float StepLight = FMath::Clamp(FMath::Exp(-ShadowSample * (1.2f + EffectiveLayer.Shading.SelfShadowStrength * 1.4f)) * 0.72f + H * 0.35f, 0.0f, 1.0f);
 				const float StepA = 1.0f - FMath::Exp(-Dens * 1.35f);
 				const float W = Trans * StepA;
 				WeightedLight += StepLight * W;
@@ -1066,10 +1070,10 @@ FLinearColor FJWeatherProceduralCloudEvaluator::EvaluateCloudLayerRay(
 		AccumAlpha = 1.0f - Trans;
 		SunLight = (WeightSum > 1e-4f) ? (WeightedLight / WeightSum) : 0.5f;
 		HeightGrad = (WeightSum > 1e-4f) ? (WeightedH / WeightSum) : 0.5f;
-		const float Gx = EvaluateShapeDensity(Layer.Shape.Shape, BaseP + FVector3f(0.14f, 0.0f, 0.0f), HeightGrad, Layer, OptionalCA, OptionalVoxels)
-			- EvaluateShapeDensity(Layer.Shape.Shape, BaseP - FVector3f(0.14f, 0.0f, 0.0f), HeightGrad, Layer, OptionalCA, OptionalVoxels);
-		const float Gy = EvaluateShapeDensity(Layer.Shape.Shape, BaseP + FVector3f(0.0f, 0.14f, 0.0f), HeightGrad, Layer, OptionalCA, OptionalVoxels)
-			- EvaluateShapeDensity(Layer.Shape.Shape, BaseP - FVector3f(0.0f, 0.14f, 0.0f), HeightGrad, Layer, OptionalCA, OptionalVoxels);
+		const float Gx = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, BaseP + FVector3f(0.14f, 0.0f, 0.0f), HeightGrad, EffectiveLayer, OptionalCA, OptionalVoxels)
+			- EvaluateShapeDensity(EffectiveLayer.Shape.Shape, BaseP - FVector3f(0.14f, 0.0f, 0.0f), HeightGrad, EffectiveLayer, OptionalCA, OptionalVoxels);
+		const float Gy = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, BaseP + FVector3f(0.0f, 0.14f, 0.0f), HeightGrad, EffectiveLayer, OptionalCA, OptionalVoxels)
+			- EvaluateShapeDensity(EffectiveLayer.Shape.Shape, BaseP - FVector3f(0.0f, 0.14f, 0.0f), HeightGrad, EffectiveLayer, OptionalCA, OptionalVoxels);
 		Normal3D = FVector3f(-Gx * 4.0f, -Gy * 4.0f, 0.65f + HeightGrad * 0.5f).GetSafeNormal();
 	}
 	else // Volumetric
@@ -1085,16 +1089,16 @@ FLinearColor FJWeatherProceduralCloudEvaluator::EvaluateCloudLayerRay(
 		{
 			const float H = (static_cast<float>(i) + 0.5f) / static_cast<float>(Steps);
 			const FVector3f SampleP(BaseP.X * (1.0f + H * 0.18f), BaseP.Y * (1.0f + H * 0.18f), H);
-			const float Dens = EvaluateShapeDensity(Layer.Shape.Shape, SampleP, H, Layer, OptionalCA, OptionalVoxels);
+			const float Dens = EvaluateShapeDensity(EffectiveLayer.Shape.Shape, SampleP, H, EffectiveLayer, OptionalCA, OptionalVoxels);
 			if (Dens > 0.005f)
 			{
 				float LightDepth = 0.0f;
 				for (int32 li = 1; li <= 3; ++li)
 				{
 					const float Lt = static_cast<float>(li) * 0.18f;
-					LightDepth += EvaluateShapeDensity(Layer.Shape.Shape, SampleP + S * Lt, FMath::Clamp(H + Lt * 0.4f, 0.0f, 1.0f), Layer, OptionalCA, OptionalVoxels);
+					LightDepth += EvaluateShapeDensity(EffectiveLayer.Shape.Shape, SampleP + S * Lt, FMath::Clamp(H + Lt * 0.4f, 0.0f, 1.0f), EffectiveLayer, OptionalCA, OptionalVoxels);
 				}
-				const float Beer = FMath::Exp(-LightDepth * (0.9f + Layer.Shading.SelfShadowStrength * 1.15f));
+				const float Beer = FMath::Exp(-LightDepth * (0.9f + EffectiveLayer.Shading.SelfShadowStrength * 1.15f));
 				const float Powder = 1.0f - FMath::Exp(-Dens * 2.5f);
 				const float StepScatter = FMath::Clamp(Beer * (0.55f + 0.45f * Powder) * HG + H * 0.25f, 0.0f, 1.0f);
 				const float StepA = 1.0f - FMath::Exp(-Dens * 0.95f);
@@ -1115,11 +1119,14 @@ FLinearColor FJWeatherProceduralCloudEvaluator::EvaluateCloudLayerRay(
 	const float Soft = FMath::Clamp(Layer.Shading.Softness, 0.0f, 1.0f);
 	const float Bands = static_cast<float>(FMath::Clamp(Layer.Shading.Bands, 1, 12));
 	const float NightScale = FMath::Lerp(1.0f, 0.38f, FMath::Clamp(NightFactor, 0.0f, 1.0f));
-	const float StormDim = FMath::Lerp(1.0f, 0.52f, FMath::Clamp(Storminess, 0.0f, 1.0f));
 
-	const FLinearColor LitCol = Layer.Shading.HighlightColor * (NightScale * StormDim);
-	const FLinearColor MidCol = Layer.Shading.MidtoneColor * (NightScale * StormDim);
-	const FLinearColor ShadCol = Layer.Shading.ShadowColor * (NightScale * StormDim);
+	const FLinearColor StormLit = FMath::Lerp(FLinearColor(0.46f, 0.50f, 0.58f, 1.0f), FLinearColor(0.14f, 0.18f, 0.30f, 1.0f), FMath::Clamp(NightFactor, 0.0f, 1.0f));
+	const FLinearColor StormMid = FMath::Lerp(FLinearColor(0.22f, 0.26f, 0.34f, 1.0f), FLinearColor(0.06f, 0.08f, 0.16f, 1.0f), FMath::Clamp(NightFactor, 0.0f, 1.0f));
+	const FLinearColor StormShad = FMath::Lerp(FLinearColor(0.07f, 0.09f, 0.15f, 1.0f), FLinearColor(0.02f, 0.03f, 0.07f, 1.0f), FMath::Clamp(NightFactor, 0.0f, 1.0f));
+
+	const FLinearColor LitCol = FMath::Lerp(Layer.Shading.HighlightColor * NightScale, StormLit, StormCurve * 0.78f);
+	const FLinearColor MidCol = FMath::Lerp(Layer.Shading.MidtoneColor * NightScale, StormMid, StormCurve * 0.84f);
+	const FLinearColor ShadCol = FMath::Lerp(Layer.Shading.ShadowColor * NightScale, StormShad, StormCurve * 0.88f);
 
 	auto EvalThreeTone = [&](float T) -> FLinearColor
 	{
@@ -1286,8 +1293,11 @@ FLinearColor FJWeatherProceduralCloudEvaluator::EvaluateSkyStyleRay(
 	const float Elev = FMath::Clamp(D.Z, 0.0f, 1.0f);
 	const float SunDot = FMath::Clamp(FVector3f::DotProduct(D, S), -1.0f, 1.0f);
 	const float SunAng = FMath::Acos(SunDot);
-	const float DayAmt = 1.0f - FMath::Clamp(NightFactor, 0.0f, 1.0f);
-	const float StormDim = FMath::Lerp(1.0f, 0.50f, FMath::Clamp(Storminess, 0.0f, 1.0f) * DayAmt);
+	const float Night = FMath::Clamp(NightFactor, 0.0f, 1.0f);
+	const float DayAmt = 1.0f - Night;
+	const float StormCurve = FMath::SmoothStep(0.05f, 1.0f, FMath::Clamp(Storminess, 0.0f, 1.0f));
+	const float StormDim = FMath::Lerp(1.0f, 0.52f, StormCurve * DayAmt);
+	const float StormSunDim = FMath::Pow(FMath::Max(1.0f - StormCurve, 0.0f), 2.2f);
 
 	const float StopA = FMath::Clamp(static_cast<float>(Stylized.GradientPositions.X), 0.02f, 0.85f);
 	const float StopB = FMath::Clamp(static_cast<float>(Stylized.GradientPositions.Y), StopA + 0.05f, 0.98f);
@@ -1365,13 +1375,24 @@ FLinearColor FJWeatherProceduralCloudEvaluator::EvaluateSkyStyleRay(
 		break;
 	}
 
-	// Sun disc, halo & glow
+	// Storm atmospheric desaturation & overcast slate blend (zero effect when Storminess <= 0.05)
+	if (StormCurve > KINDA_SMALL_NUMBER)
+	{
+		const float SkyLum = SkyRGB.GetLuminance();
+		const FLinearColor Desat(SkyLum * 0.90f, SkyLum * 0.94f, SkyLum * 1.02f, 1.0f);
+		const FLinearColor StormZen = FMath::Lerp(FLinearColor(0.08f, 0.10f, 0.15f, 1.0f), FLinearColor(0.015f, 0.020f, 0.038f, 1.0f), Night);
+		const FLinearColor StormHor = FMath::Lerp(FLinearColor(0.22f, 0.25f, 0.31f, 1.0f), FLinearColor(0.032f, 0.042f, 0.068f, 1.0f), Night);
+		const FLinearColor StormSlate = FMath::Lerp(StormHor, StormZen, FMath::Pow(Elev, 0.65f));
+		SkyRGB = FMath::Lerp(FMath::Lerp(SkyRGB, Desat, StormCurve * 0.85f), StormSlate, StormCurve * 0.82f) * StormDim;
+	}
+
+	// Sun disc, halo & glow (suppressed smoothly behind overcast storm deck)
 	const float DiscMask = 1.0f - FMath::SmoothStep(Stylized.SunDiscSize * 0.85f, Stylized.SunDiscSize * 1.15f, SunAng);
 	const float HaloRing = FMath::Exp(-FMath::Square((SunAng - Stylized.SunDiscSize * 2.4f) / FMath::Max(Stylized.SunDiscSize * 0.9f, 0.01f)));
 	const float WideGlow = FMath::Exp(-SunAng * 3.2f);
-	SkyRGB = SkyRGB * StormDim
+	SkyRGB = SkyRGB
 		+ (Stylized.SunDiscColor * (DiscMask * Stylized.SunDisc * 2.0f)
-		+ Stylized.SunGlowColor * (HaloRing * Stylized.SunHalo * 0.65f + WideGlow * Stylized.SunGlow * 0.45f)) * DayAmt * StormDim;
+		+ Stylized.SunGlowColor * (HaloRing * Stylized.SunHalo * 0.65f + WideGlow * Stylized.SunGlow * 0.45f)) * (DayAmt * StormSunDim);
 
 	if (D.Z < 0.0f)
 	{

@@ -3,11 +3,15 @@
 #include "Modules/JWeatherSurfaceModule.h"
 
 #include "Algo/Sort.h"
+#include "Components/DirectionalLightComponent.h"
 #include "Data/JWeatherFragment.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Modules/JWeatherPrecipitationFXModule.h"
+#include "Modules/JWeatherSkyAtmosphereModule.h"
 #include "Simulation/JWeatherCloudGeneratorSim.h"
 #include "Subsystem/JWeatherSettings.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
@@ -273,6 +277,7 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 	FVector SunDirection(0.0, 0.5, 0.866);
 	float SunElevationDegrees = 45.0f;
 	float TimeOfDayHours = 12.0f;
+	bool bResolvedSunFromScene = false;
 	if (UObject* TimeProvider = Subsystem->GetTimeProvider())
 	{
 		if (TimeProvider->GetClass()->ImplementsInterface(UJWeatherTimeProvider::StaticClass()))
@@ -280,11 +285,79 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 #if WITH_EDITOR
 			FEditorScriptExecutionGuard ScriptGuard;
 #endif
-			SunDirection = IJWeatherTimeProvider::Execute_GetSunDirection(TimeProvider);
+			SunDirection = IJWeatherTimeProvider::Execute_GetSunDirection(TimeProvider).GetSafeNormal();
 			SunElevationDegrees = IJWeatherTimeProvider::Execute_GetSunElevationDegrees(TimeProvider);
 			TimeOfDayHours = IJWeatherTimeProvider::Execute_GetTimeOfDayHours(TimeProvider);
+			bResolvedSunFromScene = !SunDirection.IsNearlyZero();
 		}
 	}
+
+	// Fallback when no AJWeatherDefaultSkyRig / TimeProvider is registered:
+	// read the authoritative scene AtmosphereSunLight (or visible DirectionalLight) so JW_SunDirection
+	// NEVER diverges from Unreal's SkyAtmosphere / DirectionalLight to create duplicate misaligned suns.
+	if (!bResolvedSunFromScene)
+	{
+		const UDirectionalLightComponent* SceneSun = nullptr;
+		for (const TObjectPtr<UJWeatherModule>& Module : Subsystem->GetModules())
+		{
+			if (const UJWeatherSkyAtmosphereModule* SkyAtmoMod = Cast<UJWeatherSkyAtmosphereModule>(Module.Get()))
+			{
+				if (SkyAtmoMod->bEnabled)
+				{
+					SceneSun = SkyAtmoMod->GetBoundSunLight();
+					break;
+				}
+			}
+		}
+
+		if (!SceneSun && World)
+		{
+			float BestLum = -1.0f;
+			const UDirectionalLightComponent* AnyVisibleDir = nullptr;
+			float AnyLum = -1.0f;
+			for (TActorIterator<ADirectionalLight> It(const_cast<UWorld*>(World)); It; ++It)
+			{
+				if (const UDirectionalLightComponent* Comp = Cast<UDirectionalLightComponent>(It->GetLightComponent()))
+				{
+					if (!Comp->IsVisible())
+					{
+						continue;
+					}
+					const float Lum = Comp->Intensity * FLinearColor(Comp->GetLightColor()).GetLuminance();
+					if (Comp->IsUsedAsAtmosphereSunLight() && Comp->GetAtmosphereSunLightIndex() == 0)
+					{
+						if (!SceneSun || Lum > BestLum)
+						{
+							SceneSun = Comp;
+							BestLum = Lum;
+						}
+					}
+					if (!AnyVisibleDir || Lum > AnyLum)
+					{
+						AnyVisibleDir = Comp;
+						AnyLum = Lum;
+					}
+				}
+			}
+			if (!SceneSun)
+			{
+				SceneSun = AnyVisibleDir;
+			}
+		}
+
+		if (SceneSun)
+		{
+			const FVector Fwd = SceneSun->GetForwardVector();
+			if (!Fwd.IsNearlyZero())
+			{
+				SunDirection = (-Fwd).GetSafeNormal();
+				SunElevationDegrees = FMath::RadiansToDegrees(
+					FMath::Asin(FMath::Clamp(static_cast<float>(SunDirection.Z), -1.0f, 1.0f)));
+				TimeOfDayHours = (SunElevationDegrees < 0.0f) ? 0.0f : ((SunElevationDegrees < 18.0f) ? 17.5f : 12.0f);
+			}
+		}
+	}
+
 	MPCInstance->SetVectorParameterValue(
 		FJWeatherMPCParams::JW_SunDirection,
 		FLinearColor(static_cast<float>(SunDirection.X), static_cast<float>(SunDirection.Y), static_cast<float>(SunDirection.Z), 0.0f));

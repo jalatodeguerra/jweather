@@ -135,6 +135,12 @@ public:
 	/** Returns true if this module is currently driving the specified sky rig actor. */
 	bool IsDrivingSkyRig(const AJWeatherDefaultSkyRig* SkyRig) const;
 
+	/** Returns the currently bound directional sun light component, if any. */
+	UDirectionalLightComponent* GetBoundSunLight() const { return BoundSunLight.Get(); }
+
+	/** Returns the currently bound directional moon light component, if any. */
+	UDirectionalLightComponent* GetBoundMoonLight() const { return BoundMoonLight.Get(); }
+
 	// UJWeatherModule interface
 	virtual void InitializeModule_Implementation(UJWeatherWorldSubsystem* InSubsystem) override;
 	virtual void DeinitializeModule_Implementation() override;
