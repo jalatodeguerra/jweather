@@ -64,6 +64,7 @@ public:
 
 	// AActor interface
 	virtual void PostRegisterAllComponents() override;
+	virtual void PostUnregisterAllComponents() override;
 	virtual void Destroyed() override;
 
 protected:

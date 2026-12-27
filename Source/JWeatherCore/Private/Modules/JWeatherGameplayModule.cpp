@@ -25,7 +25,9 @@ void UJWeatherGameplayModule::NotifyLightningStrike(const FVector& StrikeLocatio
 
 	if (const UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem())
 	{
-		for (const TObjectPtr<UJWeatherModule>& Module : Subsystem->GetModules())
+		TArray<TObjectPtr<UJWeatherModule>, TInlineAllocator<16>> ModulesSnapshot;
+		ModulesSnapshot.Append(Subsystem->GetModules());
+		for (const TObjectPtr<UJWeatherModule>& Module : ModulesSnapshot)
 		{
 			if (UJWeatherAudioModule* AudioModule = Cast<UJWeatherAudioModule>(Module.Get()))
 			{
@@ -52,7 +54,12 @@ float UJWeatherGameplayModule::GetTemperatureAtLocation(const FVector& WorldLoca
 float UJWeatherGameplayModule::GetWetnessAtLocation(const FVector& WorldLocation) const
 {
 	const FJWeatherState State = SampleStateAtLocation(WorldLocation);
-	const float ExposedFactor = 1.0f - FMath::Clamp(State.ShelterFactor, 0.0f, 1.0f);
+	float WetnessShelter = State.ShelterFactor;
+	if (const UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem())
+	{
+		WetnessShelter = Subsystem->GetShelterFactorForChannel(WorldLocation, EJWeatherShelterChannel::Wetness);
+	}
+	const float ExposedFactor = 1.0f - FMath::Clamp(WetnessShelter, 0.0f, 1.0f);
 	return FMath::Clamp(State.SurfaceSimState.Wetness * ExposedFactor, 0.0f, 1.0f);
 }
 
@@ -138,6 +145,8 @@ void UJWeatherGameplayModule::DeinitializeModule_Implementation()
 	bIsSnowingHeavily = false;
 	bIsHighWind = false;
 	bIsFreezing = false;
+	OnLightningStrike.Clear();
+	OnWeatherThresholdCrossed.Clear();
 
 	Super::DeinitializeModule_Implementation();
 }

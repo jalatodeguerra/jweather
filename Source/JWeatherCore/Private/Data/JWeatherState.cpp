@@ -78,9 +78,10 @@ FJWeatherState FJWeatherState::Blend(const FJWeatherState& From, const FJWeather
 	const float ClampedAlpha = FMath::Clamp(Alpha, 0.0f, 1.0f);
 
 	FJWeatherState Result;
-	Result.ActivePresetTag = (ClampedAlpha >= 0.5f && To.ActivePresetTag.IsValid()) ? To.ActivePresetTag : From.ActivePresetTag;
+	Result.ActivePresetTag = (ClampedAlpha >= 0.5f) ? To.ActivePresetTag : From.ActivePresetTag;
 	Result.SurfaceSimState = FJWeatherSurfaceSimState::Lerp(From.SurfaceSimState, To.SurfaceSimState, ClampedAlpha);
 	Result.ShelterFactor = FMath::Lerp(From.ShelterFactor, To.ShelterFactor, ClampedAlpha);
+	Result.Fragments.Reserve(FMath::Max(From.Fragments.Num(), To.Fragments.Num()));
 
 	for (const TInstancedStruct<FJWeatherFragment>& FromFragment : From.Fragments)
 	{
@@ -116,7 +117,14 @@ FJWeatherState FJWeatherState::Blend(const FJWeatherState& From, const FJWeather
 			}
 		}
 
-		Result.SetFragment(BlendedFragment);
+		if (Result.FindFragmentPtr(StructType) == nullptr)
+		{
+			Result.Fragments.Add(MoveTemp(BlendedFragment));
+		}
+		else
+		{
+			Result.SetFragment(BlendedFragment);
+		}
 	}
 
 	for (const TInstancedStruct<FJWeatherFragment>& ToFragment : To.Fragments)
@@ -148,7 +156,14 @@ FJWeatherState FJWeatherState::Blend(const FJWeatherState& From, const FJWeather
 		if (FJWeatherFragment* BlendedPtr = BlendedFragment.GetMutablePtr<FJWeatherFragment>())
 		{
 			BlendedPtr->BlendWith(*ToPtr, ClampedAlpha);
-			Result.SetFragment(BlendedFragment);
+			if (Result.FindFragmentPtr(StructType) == nullptr)
+			{
+				Result.Fragments.Add(MoveTemp(BlendedFragment));
+			}
+			else
+			{
+				Result.SetFragment(BlendedFragment);
+			}
 		}
 	}
 
@@ -210,7 +225,7 @@ void FJWeatherState::ApplyOverlay(const FJWeatherState& Overlay, float Weight)
 
 		if (FJWeatherFragment* ExistingPtr = FindFragmentMutablePtr(StructType))
 		{
-			ExistingPtr->BlendWith(*OverlayPtr, ClampedWeight);
+			ExistingPtr->OverlayWith(*OverlayPtr, ClampedWeight);
 		}
 		else
 		{
@@ -218,7 +233,7 @@ void FJWeatherState::ApplyOverlay(const FJWeatherState& Overlay, float Weight)
 			NewFragment.InitializeAsScriptStruct(StructType);
 			if (FJWeatherFragment* NewPtr = NewFragment.GetMutablePtr<FJWeatherFragment>())
 			{
-				NewPtr->BlendWith(*OverlayPtr, ClampedWeight);
+				NewPtr->OverlayWith(*OverlayPtr, ClampedWeight);
 				Fragments.Add(MoveTemp(NewFragment));
 			}
 		}

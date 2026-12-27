@@ -25,7 +25,7 @@ void UJWeatherWindModule::InitializeModule_Implementation(UJWeatherWorldSubsyste
 	LastWindSpeed = 0.0f;
 	LastGustStrength = 0.0f;
 	LastTurbulence = 0.0f;
-	bHasAttemptedDiscovery = false;
+	RetryDiscoveryCooldown = 0.0f;
 
 	if (bAutoDiscoverWindSource || bAutoSpawnWindSourceIfMissing)
 	{
@@ -52,14 +52,13 @@ void UJWeatherWindModule::DeinitializeModule_Implementation()
 	LastWindSpeed = 0.0f;
 	LastGustStrength = 0.0f;
 	LastTurbulence = 0.0f;
-	bHasAttemptedDiscovery = false;
+	RetryDiscoveryCooldown = 0.0f;
 
 	Super::DeinitializeModule_Implementation();
 }
 
 void UJWeatherWindModule::RefreshWindSourceBinding()
 {
-	bHasAttemptedDiscovery = true;
 	BoundWindComponent.Reset();
 
 	const UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get();
@@ -85,7 +84,7 @@ void UJWeatherWindModule::RefreshWindSourceBinding()
 		}
 	}
 
-	if (bAutoSpawnWindSourceIfMissing && World->IsGameWorld())
+	if (bAutoSpawnWindSourceIfMissing && World->IsGameWorld() && World->HasBegunPlay())
 	{
 		if (AWindDirectionalSource* ExistingSpawned = SpawnedWindActor.Get())
 		{
@@ -182,24 +181,30 @@ void UJWeatherWindModule::ApplyWeatherState_Implementation(const FJWeatherState&
 	LastTurbulence = Turbulence;
 	CurrentWindVelocity = WindDirection * (WindSpeed + CurrentInstantaneousGust);
 
-	if (!BoundWindComponent.IsValid() && !bHasAttemptedDiscovery && (bAutoDiscoverWindSource || bAutoSpawnWindSourceIfMissing))
+	if (!BoundWindComponent.IsValid() && (bAutoDiscoverWindSource || bAutoSpawnWindSourceIfMissing))
 	{
-		RefreshWindSourceBinding();
+		RetryDiscoveryCooldown -= SafeDeltaTime;
+		if (RetryDiscoveryCooldown <= 0.0f)
+		{
+			RefreshWindSourceBinding();
+			RetryDiscoveryCooldown = BoundWindComponent.IsValid() ? 0.0f : 1.0f;
+		}
 	}
 
 	if (UWindDirectionalSourceComponent* WindComp = BoundWindComponent.Get())
 	{
 		WindComp->SetWorldRotation(WindDirection.Rotation());
 
-		const float ScaledSpeed = (WindSpeed + CurrentInstantaneousGust) * FMath::Max(SpeedScale, 0.0f);
-		const float ScaledStrength = WindSpeed * FMath::Max(StrengthScale, 0.0f);
-		const float MinGust = FMath::Max(0.0f, 1.0f - GustStrength * 0.5f);
-		const float MaxGust = FMath::Max(MinGust, 1.0f + GustStrength);
+		const float EffectiveWindSpeed = WindSpeed + CurrentInstantaneousGust;
+		const float ScaledSpeed = EffectiveWindSpeed * FMath::Max(SpeedScale, 0.0f);
+		const float ScaledStrength = EffectiveWindSpeed * FMath::Max(StrengthScale, 0.0f);
 
 		WindComp->SetSpeed(ScaledSpeed);
 		WindComp->SetStrength(ScaledStrength);
-		WindComp->SetMinimumGustAmount(MinGust);
-		WindComp->SetMaximumGustAmount(MaxGust);
+		// Gust modulation is driven deterministically via CurrentInstantaneousGust; keep
+		// engine random gust bounds fixed at 1.0 to avoid stacking a second gust multiplier.
+		WindComp->SetMinimumGustAmount(1.0f);
+		WindComp->SetMaximumGustAmount(1.0f);
 	}
 }
 

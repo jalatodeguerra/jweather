@@ -61,5 +61,5 @@ private:
 	float LastWindSpeed = 0.0f;
 	float LastGustStrength = 0.0f;
 	float LastTurbulence = 0.0f;
-	bool bHasAttemptedDiscovery = false;
+	float RetryDiscoveryCooldown = 0.0f;
 };

@@ -73,8 +73,9 @@ public:
 	virtual void ApplyWeatherState_Implementation(const FJWeatherState& ResolvedState, float DeltaTime) override;
 
 private:
-	UMaterialParameterCollection* ResolveTargetMPC() const;
-	void PushLightningToMPC(const UWorld* World) const;
+	UNiagaraSystem* ResolveNiagaraSystem(const TSoftObjectPtr<UNiagaraSystem>& SoftSystem);
+	UMaterialParameterCollection* ResolveTargetMPC();
+	void PushLightningToMPC(const UWorld* World);
 	void UpdateEmitterComponent(
 		TObjectPtr<UNiagaraComponent>& ComponentPtr,
 		UNiagaraSystem* SystemAsset,
@@ -95,6 +96,18 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraComponent> DustComponent;
+
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UNiagaraSystem>> CachedNiagaraSystems;
+
+	TSet<FName> FailedNiagaraPaths;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialParameterCollection> CachedMPCAsset;
+
+	TWeakObjectPtr<class UMaterialParameterCollectionInstance> CachedMPCInstance;
+	FSoftObjectPath CachedMPCPath;
+	FSoftObjectPath FailedMPCPath;
 
 	FRandomStream LightningRng;
 	FLinearColor CurrentLightningColor = FLinearColor(0.85f, 0.92f, 1.0f, 1.0f);

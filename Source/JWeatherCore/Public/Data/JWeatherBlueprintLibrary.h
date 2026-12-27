@@ -54,6 +54,6 @@ public:
 	UFUNCTION(BlueprintPure, Category = "JWeather|Fragments")
 	static bool GetLightningFragment(const FJWeatherState& State, FJWeatherLightningFragment& OutFragment);
 
-	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Fragments")
+	UFUNCTION(BlueprintPure, Category = "JWeather|Fragments")
 	static bool GetStylizedFragment(const FJWeatherState& State, FJWeatherStylizedFragment& OutFragment);
 };
