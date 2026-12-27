@@ -46,6 +46,22 @@ struct JWEATHERCORE_API FJWeatherReplicatedGlobalState
 };
 
 /**
+ * Replicated surface accumulation snapshot separated from global transitions so periodic surface syncs
+ * do not re-trigger preset transition callbacks and zeroed dry states replicate reliably.
+ */
+USTRUCT(BlueprintType)
+struct JWEATHERCORE_API FJWeatherReplicatedSurfaceState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "JWeather|Replication")
+	FJWeatherSurfaceSimState SurfaceState;
+
+	UPROPERTY(BlueprintReadOnly, Category = "JWeather|Replication")
+	bool bHasValidState = false;
+};
+
+/**
  * Bandwidth-efficient FastArray item representing a single replicated storm cell.
  */
 USTRUCT()
@@ -82,10 +98,6 @@ struct JWEATHERCORE_API FJWeatherReplicatedStormCellItem : public FFastArraySeri
 
 	static FJWeatherReplicatedStormCellItem FromStormCell(const FJWeatherStormCell& Cell);
 	FJWeatherStormCell ToStormCell() const;
-
-	void PreReplicatedRemove(const FJWeatherStormCellArray& InArraySerializer);
-	void PostReplicatedAdd(const FJWeatherStormCellArray& InArraySerializer);
-	void PostReplicatedChange(const FJWeatherStormCellArray& InArraySerializer);
 };
 
 /**
@@ -106,6 +118,8 @@ struct JWEATHERCORE_API FJWeatherStormCellArray : public FFastArraySerializer
 	{
 		return FFastArraySerializer::FastArrayDeltaSerialize<FJWeatherReplicatedStormCellItem, FJWeatherStormCellArray>(Items, DeltaParms, *this);
 	}
+
+	void PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters& Parameters);
 
 	void AddOrUpdateCell(const FJWeatherStormCell& Cell);
 	bool RemoveCellById(int32 CellId);

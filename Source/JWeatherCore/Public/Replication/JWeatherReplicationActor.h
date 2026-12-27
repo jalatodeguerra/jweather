@@ -12,6 +12,7 @@
 class UJWeatherPreset;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FJWeatherOnReplicatedGlobalStateChanged, const FJWeatherReplicatedGlobalState&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FJWeatherOnReplicatedSurfaceStateChanged, const FJWeatherReplicatedSurfaceState&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FJWeatherOnReplicatedStormCellsChanged, const TArray<FJWeatherStormCell>&);
 
 /**
@@ -39,11 +40,14 @@ public:
 	void ServerClearStormCells();
 
 	const FJWeatherReplicatedGlobalState& GetReplicatedGlobalState() const { return ReplicatedGlobalState; }
+	const FJWeatherReplicatedSurfaceState& GetReplicatedSurfaceState() const { return ReplicatedSurfaceState; }
 	TArray<FJWeatherStormCell> BuildStormCellsSnapshot() const;
 	float GetServerTimeSeconds() const;
+	bool HasReplicatedGameStateClock() const;
 	void HandleStormCellsReplicated();
 
 	FJWeatherOnReplicatedGlobalStateChanged OnReplicatedGlobalStateChanged;
+	FJWeatherOnReplicatedSurfaceStateChanged OnReplicatedSurfaceStateChanged;
 	FJWeatherOnReplicatedStormCellsChanged OnReplicatedStormCellsChanged;
 
 protected:
@@ -53,8 +57,14 @@ protected:
 	UFUNCTION()
 	void OnRep_GlobalState();
 
+	UFUNCTION()
+	void OnRep_SurfaceState();
+
 	UPROPERTY(ReplicatedUsing = OnRep_GlobalState)
 	FJWeatherReplicatedGlobalState ReplicatedGlobalState;
+
+	UPROPERTY(ReplicatedUsing = OnRep_SurfaceState)
+	FJWeatherReplicatedSurfaceState ReplicatedSurfaceState;
 
 	UPROPERTY(Replicated)
 	FJWeatherStormCellArray ReplicatedStormCells;

@@ -19,27 +19,12 @@
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
+#include "Modules/JWeatherSurfaceModule.h"
 #include "Subsystem/JWeatherSettings.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
 #include "Time/JWeatherDefaultSkyRig.h"
 #include "Time/JWeatherTimeProvider.h"
 #include "UObject/Script.h"
-
-namespace JWeatherSkyMPCParams
-{
-	static const FName CloudCoverage(TEXT("JW_CloudCoverage"));
-	static const FName CloudDensity(TEXT("JW_CloudDensity"));
-	static const FName CloudAltitudeKm(TEXT("JW_CloudAltitudeKm"));
-	static const FName CloudLayerHeightKm(TEXT("JW_CloudLayerHeightKm"));
-	static const FName CloudWindDrift(TEXT("JW_CloudWindDrift"));
-	static const FName CloudLightAttenuation(TEXT("JW_CloudLightAttenuation"));
-	static const FName CloudTint(TEXT("JW_CloudTint"));
-	static const FName AtmosphereTint(TEXT("JW_AtmosphereTint"));
-	static const FName MoonDirection(TEXT("JW_MoonDirection"));
-	static const FName MoonColor(TEXT("JW_MoonColor"));
-	static const FName MoonPhase(TEXT("JW_MoonPhase"));
-	static const FName NightFactor(TEXT("JW_NightFactor"));
-}
 
 UJWeatherSkyAtmosphereModule::UJWeatherSkyAtmosphereModule()
 {
@@ -51,9 +36,12 @@ void UJWeatherSkyAtmosphereModule::InitializeModule_Implementation(UJWeatherWorl
 	Super::InitializeModule_Implementation(InSubsystem);
 
 	PendingLightningFlashBoost = 0.0f;
-	AccumulatedCloudWindDrift = 0.0f;
 	RetryDiscoveryCooldown = 0.0f;
+	bPrevDriveVolumetricCloudMID = bDriveVolumetricCloudMID;
+	bCloudHiddenByOpacity = false;
+	bCloudHiddenByStylized = false;
 	CachedMPCAsset.Reset();
+	FailedMPCPath.Reset();
 	CachedMPCInstance.Reset();
 
 	RefreshSceneBindings();
@@ -61,18 +49,55 @@ void UJWeatherSkyAtmosphereModule::InitializeModule_Implementation(UJWeatherWorl
 
 void UJWeatherSkyAtmosphereModule::DeinitializeModule_Implementation()
 {
+	bCloudHiddenByOpacity = false;
+	bCloudHiddenByStylized = false;
+	ApplyEffectiveCloudVisibility();
+	if (UStaticMeshComponent* BackdropComp = CachedSkyBackdropComponent.Get())
+	{
+		if (bHasSavedOriginalBackdropVisibility && BackdropComp->GetVisibleFlag() != bSavedOriginalBackdropVisibility)
+		{
+			BackdropComp->SetVisibility(bSavedOriginalBackdropVisibility);
+		}
+	}
+	bHasSavedOriginalCloudVisibility = false;
+	bSavedOriginalCloudVisibility = true;
+	bHasSavedOriginalBackdropVisibility = false;
+	bSavedOriginalBackdropVisibility = true;
+
+	RestoreBoundComponentBaselines();
 	RestoreCloudMaterial();
 	RestoreSkyBackdropMaterial();
 	ResetBindings();
 	CachedMPCAsset.Reset();
+	FailedMPCPath.Reset();
 	CachedMPCInstance.Reset();
 	PendingLightningFlashBoost = 0.0f;
-	AccumulatedCloudWindDrift = 0.0f;
 	RetryDiscoveryCooldown = 0.0f;
 	bPendingRetryDiscovery = false;
-	bCloudHiddenByOpacity = false;
 
 	Super::DeinitializeModule_Implementation();
+}
+
+void UJWeatherSkyAtmosphereModule::RestoreBoundComponentBaselines()
+{
+	if (USkyAtmosphereComponent* SkyAtmo = BoundSkyAtmosphere.Get())
+	{
+		SkyAtmo->SetRayleighScattering(CachedBaseRayleighScattering);
+		SkyAtmo->SetMieScatteringScale(CachedBaseMieScatteringScale);
+	}
+	if (USkyLightComponent* SkyLight = BoundSkyLight.Get())
+	{
+		SkyLight->SetIntensity(CachedBaseSkyLightIntensity);
+		SkyLight->SetLightColor(CachedBaseSkyLightColor);
+	}
+	if (UDirectionalLightComponent* SunLight = BoundSunLight.Get())
+	{
+		SunLight->SetIntensity(CachedBaseSunIntensity);
+	}
+	if (UDirectionalLightComponent* MoonLight = BoundMoonLight.Get())
+	{
+		MoonLight->SetIntensity(CachedBaseMoonIntensity);
+	}
 }
 
 void UJWeatherSkyAtmosphereModule::RestoreCloudMaterial()
@@ -107,6 +132,37 @@ void UJWeatherSkyAtmosphereModule::RestoreSkyBackdropMaterial()
 	CachedSkyBackdropTexture = nullptr;
 }
 
+void UJWeatherSkyAtmosphereModule::ApplyEffectiveCloudVisibility()
+{
+	UVolumetricCloudComponent* CloudComp = CachedCloudComponent.Get();
+	if (!CloudComp)
+	{
+		return;
+	}
+
+	const bool bTargetVisible = bSavedOriginalCloudVisibility && !bCloudHiddenByOpacity && !bCloudHiddenByStylized;
+	if (CloudComp->GetVisibleFlag() != bTargetVisible)
+	{
+		CloudComp->SetVisibility(bTargetVisible);
+	}
+}
+
+void UJWeatherSkyAtmosphereModule::SetStylizedCloudHideRequested(bool bShouldHide)
+{
+	if (bCloudHiddenByStylized == bShouldHide)
+	{
+		return;
+	}
+
+	bCloudHiddenByStylized = bShouldHide;
+	ApplyEffectiveCloudVisibility();
+}
+
+bool UJWeatherSkyAtmosphereModule::IsDrivingSkyRig(const AJWeatherDefaultSkyRig* SkyRig) const
+{
+	return bEnabled && SkyRig != nullptr && BoundSkyRig.Get() == SkyRig;
+}
+
 void UJWeatherSkyAtmosphereModule::UpdateSkyBackdropTexture(const FJWeatherStylizedFragment* StylizedFrag)
 {
 	if (!IsValid(SkyBackdropMID))
@@ -128,9 +184,18 @@ void UJWeatherSkyAtmosphereModule::UpdateSkyBackdropTexture(const FJWeatherStyli
 		? StylizedFrag->OptionalSkyboxTexture.LoadSynchronous()
 		: nullptr;
 
-	if (CachedSkyBackdropTexture || bHadTexture)
+	if (CachedSkyBackdropTexture)
 	{
 		SkyBackdropMID->SetTextureParameterValue(TEXT("OptionalSkyboxTexture"), CachedSkyBackdropTexture);
+	}
+	else if (bHadTexture)
+	{
+		UTexture* DefaultTex = nullptr;
+		if (UMaterialInterface* OrigMat = OriginalSkyBackdropMaterial.Get())
+		{
+			OrigMat->GetTextureParameterValue(FMaterialParameterInfo(TEXT("OptionalSkyboxTexture")), DefaultTex);
+		}
+		SkyBackdropMID->SetTextureParameterValue(TEXT("OptionalSkyboxTexture"), DefaultTex);
 	}
 }
 
@@ -148,10 +213,23 @@ void UJWeatherSkyAtmosphereModule::ResetBindings()
 	CachedBaseSunIntensity = BaseSunIntensityFallback;
 	CachedBaseMoonIntensity = BaseMoonIntensityFallback;
 	CachedBaseSkyLightIntensity = BaseSkyLightIntensityFallback;
+	CachedBaseSkyLightColor = FLinearColor::White;
 }
 
 void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 {
+	// Preserve previously bound component pointers & baselines so refreshing never re-samples weather-dimmed values.
+	const TWeakObjectPtr<USkyAtmosphereComponent> PrevSkyAtmo = BoundSkyAtmosphere;
+	const TWeakObjectPtr<USkyLightComponent> PrevSkyLight = BoundSkyLight;
+	const TWeakObjectPtr<UDirectionalLightComponent> PrevSunLight = BoundSunLight;
+	const TWeakObjectPtr<UDirectionalLightComponent> PrevMoonLight = BoundMoonLight;
+	const FLinearColor PrevBaseRayleigh = CachedBaseRayleighScattering;
+	const float PrevBaseMie = CachedBaseMieScatteringScale;
+	const float PrevBaseSun = CachedBaseSunIntensity;
+	const float PrevBaseMoon = CachedBaseMoonIntensity;
+	const float PrevBaseSkyLight = CachedBaseSkyLightIntensity;
+	const FLinearColor PrevBaseSkyLightColor = CachedBaseSkyLightColor;
+
 	// Preserve existing cloud and sky backdrop MID state across rediscovery to avoid redundant SetMaterial() calls
 	// or mistaking our own transient MID for the original material.
 	TWeakObjectPtr<UVolumetricCloudComponent> PrevCloudComponent = CachedCloudComponent;
@@ -165,6 +243,7 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 	ResetBindings();
 	bPendingRetryDiscovery = false;
 	RetryDiscoveryCooldown = 0.5f;
+	bPrevDriveVolumetricCloudMID = bDriveVolumetricCloudMID;
 
 	UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem();
 	if (!Subsystem)
@@ -200,12 +279,29 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 
 		if (const USkyLightComponent* SkyLight = BoundSkyLight.Get())
 		{
-			CachedBaseSkyLightIntensity = SkyLight->Intensity;
+			if (SkyLight == PrevSkyLight.Get())
+			{
+				CachedBaseSkyLightIntensity = PrevBaseSkyLight;
+				CachedBaseSkyLightColor = PrevBaseSkyLightColor;
+			}
+			else
+			{
+				CachedBaseSkyLightIntensity = SkyLight->Intensity;
+				CachedBaseSkyLightColor = FLinearColor(SkyLight->GetLightColor());
+			}
 		}
 		if (const USkyAtmosphereComponent* SkyAtmo = BoundSkyAtmosphere.Get())
 		{
-			CachedBaseRayleighScattering = SkyAtmo->RayleighScattering;
-			CachedBaseMieScatteringScale = SkyAtmo->MieScatteringScale;
+			if (SkyAtmo == PrevSkyAtmo.Get())
+			{
+				CachedBaseRayleighScattering = PrevBaseRayleigh;
+				CachedBaseMieScatteringScale = PrevBaseMie;
+			}
+			else
+			{
+				CachedBaseRayleighScattering = SkyAtmo->RayleighScattering;
+				CachedBaseMieScatteringScale = SkyAtmo->MieScatteringScale;
+			}
 		}
 	}
 	else
@@ -230,8 +326,16 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 			if (USkyAtmosphereComponent* Comp = It->GetComponent())
 			{
 				BoundSkyAtmosphere = Comp;
-				CachedBaseRayleighScattering = Comp->RayleighScattering;
-				CachedBaseMieScatteringScale = Comp->MieScatteringScale;
+				if (Comp == PrevSkyAtmo.Get())
+				{
+					CachedBaseRayleighScattering = PrevBaseRayleigh;
+					CachedBaseMieScatteringScale = PrevBaseMie;
+				}
+				else
+				{
+					CachedBaseRayleighScattering = Comp->RayleighScattering;
+					CachedBaseMieScatteringScale = Comp->MieScatteringScale;
+				}
 				break;
 			}
 		}
@@ -250,7 +354,16 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 			if (USkyLightComponent* Comp = It->GetLightComponent())
 			{
 				BoundSkyLight = Comp;
-				CachedBaseSkyLightIntensity = Comp->Intensity;
+				if (Comp == PrevSkyLight.Get())
+				{
+					CachedBaseSkyLightIntensity = PrevBaseSkyLight;
+					CachedBaseSkyLightColor = PrevBaseSkyLightColor;
+				}
+				else
+				{
+					CachedBaseSkyLightIntensity = Comp->Intensity;
+					CachedBaseSkyLightColor = FLinearColor(Comp->GetLightColor());
+				}
 				break;
 			}
 		}
@@ -259,20 +372,15 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 		{
 			if (UDirectionalLightComponent* Comp = Cast<UDirectionalLightComponent>(It->GetLightComponent()))
 			{
-				if (!Comp->IsUsedAsAtmosphereSunLight())
-				{
-					continue;
-				}
-
-				if (Comp->GetAtmosphereSunLightIndex() == 0 && !BoundSunLight.IsValid())
+				if (Comp->IsUsedAsAtmosphereSunLight() && Comp->GetAtmosphereSunLightIndex() == 0 && !BoundSunLight.IsValid())
 				{
 					BoundSunLight = Comp;
-					CachedBaseSunIntensity = Comp->Intensity;
+					CachedBaseSunIntensity = (Comp == PrevSunLight.Get()) ? PrevBaseSun : Comp->Intensity;
 				}
 				else if (Comp->GetAtmosphereSunLightIndex() == 1 && !BoundMoonLight.IsValid())
 				{
 					BoundMoonLight = Comp;
-					CachedBaseMoonIntensity = Comp->Intensity;
+					CachedBaseMoonIntensity = (Comp == PrevMoonLight.Get()) ? PrevBaseMoon : Comp->Intensity;
 				}
 			}
 		}
@@ -303,6 +411,13 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 	{
 		if (UVolumetricCloudComponent* PrevComp = PrevCloudComponent.Get())
 		{
+			if (PrevCloudComponent.Get() != DiscoveredCloudComponent && bHasSavedOriginalCloudVisibility)
+			{
+				if (PrevComp->GetVisibleFlag() != bSavedOriginalCloudVisibility)
+				{
+					PrevComp->SetVisibility(bSavedOriginalCloudVisibility);
+				}
+			}
 			if (PrevCloudMID && PrevComp->GetMaterial() == PrevCloudMID && PrevOriginalCloudMaterial.IsValid())
 			{
 				PrevComp->SetMaterial(PrevOriginalCloudMaterial.Get());
@@ -310,9 +425,19 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 		}
 		PrevCloudMID = nullptr;
 		PrevOriginalCloudMaterial.Reset();
+		if (PrevCloudComponent.Get() != DiscoveredCloudComponent)
+		{
+			bHasSavedOriginalCloudVisibility = false;
+			bSavedOriginalCloudVisibility = true;
+		}
 	}
 
 	CachedCloudComponent = DiscoveredCloudComponent;
+	if (DiscoveredCloudComponent && !bHasSavedOriginalCloudVisibility)
+	{
+		bSavedOriginalCloudVisibility = DiscoveredCloudComponent->GetVisibleFlag();
+		bHasSavedOriginalCloudVisibility = true;
+	}
 	CloudMID = PrevCloudMID;
 	OriginalCloudMaterial = PrevOriginalCloudMaterial;
 
@@ -355,6 +480,10 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 	{
 		if (UStaticMeshComponent* PrevBackdrop = PrevSkyBackdropComponent.Get())
 		{
+			if (bHasSavedOriginalBackdropVisibility && PrevBackdrop->GetVisibleFlag() != bSavedOriginalBackdropVisibility)
+			{
+				PrevBackdrop->SetVisibility(bSavedOriginalBackdropVisibility);
+			}
 			if (PrevSkyBackdropMID && PrevBackdrop->GetMaterial(0) == PrevSkyBackdropMID && PrevOriginalSkyBackdropMaterial.IsValid())
 			{
 				PrevBackdrop->SetMaterial(0, PrevOriginalSkyBackdropMaterial.Get());
@@ -364,9 +493,16 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 		PrevOriginalSkyBackdropMaterial.Reset();
 		CachedSkyBackdropTexturePath.Reset();
 		CachedSkyBackdropTexture = nullptr;
+		bHasSavedOriginalBackdropVisibility = false;
+		bSavedOriginalBackdropVisibility = true;
 	}
 
 	CachedSkyBackdropComponent = DiscoveredSkyBackdropComponent;
+	if (DiscoveredSkyBackdropComponent && !bHasSavedOriginalBackdropVisibility)
+	{
+		bSavedOriginalBackdropVisibility = DiscoveredSkyBackdropComponent->GetVisibleFlag();
+		bHasSavedOriginalBackdropVisibility = true;
+	}
 	SkyBackdropMID = PrevSkyBackdropMID;
 	OriginalSkyBackdropMaterial = PrevOriginalSkyBackdropMaterial;
 
@@ -408,6 +544,8 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 			}
 		}
 	}
+
+	ApplyEffectiveCloudVisibility();
 }
 
 void UJWeatherSkyAtmosphereModule::SetLightningFlashBoost(float FlashBoost)
@@ -429,16 +567,31 @@ UMaterialParameterCollectionInstance* UJWeatherSkyAtmosphereModule::ResolveMPCIn
 	if (DesiredSoftMPC.IsNull())
 	{
 		CachedMPCAsset.Reset();
+		FailedMPCPath.Reset();
 		CachedMPCInstance.Reset();
 		return nullptr;
 	}
 
+	const FSoftObjectPath DesiredPath = DesiredSoftMPC.ToSoftObjectPath();
 	UMaterialParameterCollection* ResolvedAsset = CachedMPCAsset.Get();
-	if (!ResolvedAsset || DesiredSoftMPC.ToSoftObjectPath() != FSoftObjectPath(ResolvedAsset))
+	if (!ResolvedAsset || DesiredPath != FSoftObjectPath(ResolvedAsset))
 	{
+		if (FailedMPCPath == DesiredPath)
+		{
+			return nullptr;
+		}
+
 		ResolvedAsset = DesiredSoftMPC.LoadSynchronous();
 		CachedMPCAsset = ResolvedAsset;
 		CachedMPCInstance.Reset();
+		if (ResolvedAsset)
+		{
+			FailedMPCPath.Reset();
+		}
+		else
+		{
+			FailedMPCPath = DesiredPath;
+		}
 	}
 
 	if (!ResolvedAsset)
@@ -469,12 +622,12 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 
 	UObject* TimeProvider = Subsystem->GetTimeProvider();
 	AJWeatherDefaultSkyRig* CurrentSkyRig = Cast<AJWeatherDefaultSkyRig>(TimeProvider);
-	bool bNeedsRefresh = (CurrentSkyRig != BoundSkyRig.Get());
+	bool bNeedsRefresh = (CurrentSkyRig != BoundSkyRig.Get()) || (bDriveVolumetricCloudMID != bPrevDriveVolumetricCloudMID);
 
 	if (!bNeedsRefresh && bDriveVolumetricCloudMID && CachedCloudComponent.IsValid())
 	{
 		UMaterialInterface* CurrentCloudMat = CachedCloudComponent->GetMaterial();
-		if (CurrentCloudMat != CloudMID && CurrentCloudMat != nullptr)
+		if (CurrentCloudMat != CloudMID)
 		{
 			bNeedsRefresh = true;
 		}
@@ -483,7 +636,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	if (!bNeedsRefresh && CachedSkyBackdropComponent.IsValid())
 	{
 		UMaterialInterface* CurrentBackdropMat = CachedSkyBackdropComponent->GetMaterial(0);
-		if (CurrentBackdropMat != SkyBackdropMID && CurrentBackdropMat != nullptr)
+		if (CurrentBackdropMat != SkyBackdropMID)
 		{
 			bNeedsRefresh = true;
 		}
@@ -537,7 +690,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	// Query celestial state from TimeProvider and SkyRig first so fog, skylight, moonlight, MPC, and clouds stay in sync.
 	float SunElevationDegrees = 45.0f;
 	float SunHorizonFactor = 1.0f;
-	float MoonHorizonFactor = 1.0f;
+	float MoonHorizonFactor = 0.0f;
 	FVector MoonDirection(0.0f, 0.0f, -1.0f);
 	if (TimeProvider)
 	{
@@ -546,8 +699,10 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 #endif
 		SunElevationDegrees = IJWeatherTimeProvider::Execute_GetSunElevationDegrees(TimeProvider);
 		SunHorizonFactor = AJWeatherDefaultSkyRig::ComputeTwilightFade(SunElevationDegrees);
-		MoonHorizonFactor = AJWeatherDefaultSkyRig::ComputeTwilightFade(-SunElevationDegrees);
 		MoonDirection = IJWeatherTimeProvider::Execute_GetMoonDirection(TimeProvider).GetSafeNormal();
+		const float MoonElevationDegrees = FMath::RadiansToDegrees(
+			FMath::Asin(FMath::Clamp(static_cast<float>(MoonDirection.Z), -1.0f, 1.0f)));
+		MoonHorizonFactor = AJWeatherDefaultSkyRig::ComputeTwilightFade(MoonElevationDegrees);
 	}
 
 	const float NightFactor = AJWeatherDefaultSkyRig::ComputeNightFactor(SunElevationDegrees);
@@ -648,58 +803,43 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 		const float TargetMoonIntensity = FMath::Max(0.0f, BaseMoon * MoonMult * MoonHorizonFactor * PhaseLighting);
 		MoonLight->SetIntensity(TargetMoonIntensity);
 		MoonLight->SetLightColor(MoonLightColor * AtmosphereTint, true);
+
+		const float MoonSize = AtmoFrag ? FMath::Clamp(AtmoFrag->MoonSize, 0.2f, 5.0f) : 1.0f;
+		const float DesiredMoonAngle = FMath::Clamp(0.518f * FMath::Pow(MoonSize, 1.5f), 0.15f, 8.0f);
+		if (FMath::Abs(MoonLight->LightSourceAngle - DesiredMoonAngle) > 0.02f)
+		{
+			MoonLight->SetLightSourceAngle(DesiredMoonAngle);
+		}
 	}
 
 	// Volumetric clouds & atmosphere tint — per-world MPC fast path (NEVER call UVolumetricCloudComponent setters per tick).
 	if (UMaterialParameterCollectionInstance* MPCInstance = ResolveMPCInstance(Subsystem->GetWorld()))
 	{
-		MPCInstance->SetVectorParameterValue(JWeatherSkyMPCParams::AtmosphereTint, AtmosphereTint);
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_AtmosphereTint, AtmosphereTint);
 		MPCInstance->SetVectorParameterValue(
-			JWeatherSkyMPCParams::MoonDirection,
+			FJWeatherMPCParams::JW_MoonDirection,
 			FLinearColor(static_cast<float>(MoonDirection.X), static_cast<float>(MoonDirection.Y), static_cast<float>(MoonDirection.Z), 0.0f));
-		MPCInstance->SetVectorParameterValue(JWeatherSkyMPCParams::MoonColor, MoonLightColor);
-		MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::MoonPhase, MoonPhase);
-		MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::NightFactor, NightFactor);
+		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_MoonColor, MoonLightColor);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_MoonPhase, MoonPhase);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_NightFactor, NightFactor);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, Subsystem->GetAccumulatedCloudWindDrift());
 
 		if (CloudFrag)
 		{
-			AccumulatedCloudWindDrift += CloudFrag->WindDriftSpeed * FMath::Max(0.0f, DeltaTime);
-
-			MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::CloudCoverage, FMath::Clamp(CloudFrag->Coverage, 0.0f, 1.0f));
-			MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::CloudDensity, FMath::Clamp(CloudFrag->Density, 0.0f, 1.0f));
-			MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::CloudAltitudeKm, FMath::Max(0.0f, CloudFrag->AltitudeKm));
-			MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::CloudLayerHeightKm, FMath::Max(0.0f, CloudFrag->LayerHeightKm));
-			MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::CloudWindDrift, AccumulatedCloudWindDrift);
-			MPCInstance->SetScalarParameterValue(JWeatherSkyMPCParams::CloudLightAttenuation, FMath::Clamp(CloudFrag->LightAttenuation, 0.0f, 1.0f));
-			MPCInstance->SetVectorParameterValue(JWeatherSkyMPCParams::CloudTint, CloudFrag->CloudTint);
+			MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudCoverage, FMath::Clamp(CloudFrag->Coverage, 0.0f, 1.0f));
+			MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudDensity, FMath::Clamp(CloudFrag->Density, 0.0f, 1.0f));
+			MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudAltitudeKm, FMath::Max(0.0f, CloudFrag->AltitudeKm));
+			MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLayerHeightKm, FMath::Max(0.0f, CloudFrag->LayerHeightKm));
+			MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLightAttenuation, FMath::Clamp(CloudFrag->LightAttenuation, 0.0f, 1.0f));
+			MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_CloudTint, CloudFrag->CloudTint);
 		}
 	}
 
-	// Volumetric clouds — cached MID parameter fast path (no SetMaterial() or component setters per tick).
+	// Volumetric clouds — single authoritative visibility control (combines opacity & stylized requests).
 	const float VolumetricOpacity = CloudFrag ? FMath::Clamp(CloudFrag->VolumetricCloudOpacity, 0.0f, 1.0f) : 1.0f;
 	const bool bHideCloudForOpacity = CloudFrag && (VolumetricOpacity <= 0.02f);
-	if (bHideCloudForOpacity)
-	{
-		if (UVolumetricCloudComponent* CloudComp = CachedCloudComponent.Get())
-		{
-			if (CloudComp->GetVisibleFlag())
-			{
-				CloudComp->SetVisibility(false);
-				bCloudHiddenByOpacity = true;
-			}
-		}
-	}
-	else if (bCloudHiddenByOpacity)
-	{
-		if (UVolumetricCloudComponent* CloudComp = CachedCloudComponent.Get())
-		{
-			if (!CloudComp->GetVisibleFlag())
-			{
-				CloudComp->SetVisibility(true);
-			}
-		}
-		bCloudHiddenByOpacity = false;
-	}
+	bCloudHiddenByOpacity = bHideCloudForOpacity;
+	ApplyEffectiveCloudVisibility();
 
 	if (bDriveVolumetricCloudMID && IsValid(CloudMID))
 	{
@@ -735,7 +875,13 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 				const FLinearColor DayStormSlate(0.32f, 0.36f, 0.44f, 1.0f);
 				const FLinearColor DayCloudAlbedo = FMath::Lerp(CloudFrag->CloudTint, DayStormSlate, StormFactor * 0.72f);
 				const float MoonCloudScale = FMath::Lerp(0.10f, 1.15f, PhaseLighting) * NightCloudVis;
-				const FLinearColor NightCloudAlbedo(0.38f * MoonCloudScale, 0.46f * MoonCloudScale, 0.72f * MoonCloudScale, 1.0f);
+				const FLinearColor NightTintMix = FMath::Lerp(FLinearColor::White, CloudFrag->CloudTint, 0.45f);
+				const float NightStormDim = FMath::Lerp(1.0f, 0.55f, StormFactor);
+				const FLinearColor NightCloudAlbedo(
+					0.38f * MoonCloudScale * NightTintMix.R * NightStormDim,
+					0.46f * MoonCloudScale * NightTintMix.G * NightStormDim,
+					0.72f * MoonCloudScale * NightTintMix.B * NightStormDim,
+					1.0f);
 				FLinearColor CloudAlbedo = FMath::Lerp(DayCloudAlbedo, NightCloudAlbedo, NightFactor);
 				CloudAlbedo.A = 0.5f;
 				CloudMID->SetVectorParameterValue(CloudAlbedoParamName, CloudAlbedo);
@@ -833,13 +979,39 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 						0.0f));
 			}
 
-			if (WindFrag && !WindControlsParamName.IsNone())
+			if (!WindControlsParamName.IsNone())
 			{
-				const FVector WindDir = WindFrag->GetWindDirectionVector();
-				const float Drift = FMath::Max(0.0f, CloudFrag->WindDriftSpeed);
-				CloudMID->SetVectorParameterValue(
-					WindControlsParamName,
-					FLinearColor(static_cast<float>(WindDir.X) * Drift, static_cast<float>(WindDir.Y) * Drift, 0.5f, 0.333f));
+				if (WindFrag)
+				{
+					const FVector WindDir = WindFrag->GetWindDirectionVector();
+					const float Drift = FMath::Max(0.0f, CloudFrag->WindDriftSpeed);
+					CloudMID->SetVectorParameterValue(
+						WindControlsParamName,
+						FLinearColor(static_cast<float>(WindDir.X) * Drift, static_cast<float>(WindDir.Y) * Drift, 0.5f, 0.333f));
+				}
+				else
+				{
+					CloudMID->SetVectorParameterValue(WindControlsParamName, FLinearColor(0.0f, 0.0f, 0.5f, 0.333f));
+				}
+			}
+		}
+		else
+		{
+			if (!CloudCoverageParamName.IsNone())
+			{
+				CloudMID->SetScalarParameterValue(CloudCoverageParamName, CoverageOutputMin);
+			}
+			if (!CloudDensityParamName.IsNone())
+			{
+				CloudMID->SetScalarParameterValue(CloudDensityParamName, 0.0f);
+			}
+			if (!StormCloudsParamName.IsNone())
+			{
+				CloudMID->SetScalarParameterValue(StormCloudsParamName, 0.0f);
+			}
+			if (!WindControlsParamName.IsNone())
+			{
+				CloudMID->SetVectorParameterValue(WindControlsParamName, FLinearColor(0.0f, 0.0f, 0.5f, 0.333f));
 			}
 		}
 

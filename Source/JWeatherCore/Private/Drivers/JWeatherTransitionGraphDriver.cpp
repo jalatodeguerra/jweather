@@ -51,48 +51,76 @@ void UJWeatherTransitionGraphDriver::InitializeDriver_Implementation(UJWeatherWo
 
 void UJWeatherTransitionGraphDriver::TickDriver_Implementation(float DeltaTime)
 {
-	const float SafeDelta = FMath::Max(DeltaTime, 0.0f);
+	float RemainingDelta = FMath::IsFinite(DeltaTime) ? FMath::Max(DeltaTime, 0.0f) : 0.0f;
+	constexpr int32 MaxPhaseIterations = 16;
 
-	if (bIsTransitioning)
+	for (int32 Iteration = 0; Iteration < MaxPhaseIterations; ++Iteration)
 	{
-		TransitionElapsed += SafeDelta;
-		const float NormalizedAlpha = (ActiveTransitionDuration > KINDA_SMALL_NUMBER)
-			? FMath::Clamp(TransitionElapsed / ActiveTransitionDuration, 0.0f, 1.0f)
-			: 1.0f;
-		const float BlendAlpha = IsValid(ActiveTransitionCurve)
-			? FMath::Clamp(ActiveTransitionCurve->GetFloatValue(NormalizedAlpha), 0.0f, 1.0f)
-			: NormalizedAlpha;
-
-		CurrentState = FJWeatherState::Blend(TransitionFromState, TransitionTargetState, BlendAlpha);
-
-		if (NormalizedAlpha >= 1.0f)
+		if (bIsTransitioning)
 		{
-			bIsTransitioning = false;
-			CurrentState = TransitionTargetState;
-			CurrentPreset = TargetPreset;
-			TargetPreset = nullptr;
-			ActiveTransitionCurve = nullptr;
-			TransitionElapsed = 0.0f;
-			ActiveTransitionDuration = 0.0f;
-			ScheduleNextHold();
+			const float RemainingToComplete = FMath::Max(0.0f, ActiveTransitionDuration - TransitionElapsed);
+			const bool bCompletesThisStep = (ActiveTransitionDuration <= KINDA_SMALL_NUMBER) || (RemainingDelta >= RemainingToComplete);
+
+			if (bCompletesThisStep)
+			{
+				RemainingDelta = FMath::Max(0.0f, RemainingDelta - RemainingToComplete);
+				bIsTransitioning = false;
+				CurrentState = TransitionTargetState;
+				CurrentPreset = TargetPreset;
+				TargetPreset = nullptr;
+				ActiveTransitionCurve = nullptr;
+				TransitionElapsed = 0.0f;
+				ActiveTransitionDuration = 0.0f;
+				ScheduleNextHold();
+
+				if (RemainingDelta <= KINDA_SMALL_NUMBER)
+				{
+					return;
+				}
+				continue;
+			}
+
+			TransitionElapsed += RemainingDelta;
+			const float NormalizedAlpha = FMath::Clamp(TransitionElapsed / ActiveTransitionDuration, 0.0f, 1.0f);
+			const float BlendAlpha = IsValid(ActiveTransitionCurve)
+				? FMath::Clamp(ActiveTransitionCurve->GetFloatValue(NormalizedAlpha), 0.0f, 1.0f)
+				: NormalizedAlpha;
+
+			CurrentState = FJWeatherState::Blend(TransitionFromState, TransitionTargetState, BlendAlpha);
+			return;
 		}
 
-		return;
-	}
+		if (!IsValid(TransitionGraph) || !IsValid(CurrentPreset))
+		{
+			return;
+		}
 
-	if (!IsValid(TransitionGraph) || !IsValid(CurrentPreset))
-	{
-		return;
-	}
+		if (RemainingHoldTime > 0.0f)
+		{
+			if (RemainingDelta < RemainingHoldTime)
+			{
+				RemainingHoldTime -= RemainingDelta;
+				return;
+			}
 
-	if (RemainingHoldTime > 0.0f)
-	{
-		RemainingHoldTime = FMath::Max(0.0f, RemainingHoldTime - SafeDelta);
-	}
+			RemainingDelta -= RemainingHoldTime;
+			RemainingHoldTime = 0.0f;
+		}
 
-	if (RemainingHoldTime <= 0.0f)
-	{
-		TryPickAndStartNextTransition();
+		if (!TryPickAndStartNextTransition())
+		{
+			return;
+		}
+
+		// Avoid looping forever if graph edges and holds are all zero-duration.
+		if (!bIsTransitioning && RemainingHoldTime <= KINDA_SMALL_NUMBER)
+		{
+			return;
+		}
+		if (RemainingDelta <= KINDA_SMALL_NUMBER)
+		{
+			return;
+		}
 	}
 }
 
@@ -115,6 +143,25 @@ void UJWeatherTransitionGraphDriver::EvaluateGlobalWeather_Implementation(FJWeat
 	}
 }
 
+bool UJWeatherTransitionGraphDriver::HandleSetWeatherPreset(UJWeatherPreset* Preset, float TransitionDuration)
+{
+	ForceTransitionToPreset(Preset, TransitionDuration);
+	return true;
+}
+
+bool UJWeatherTransitionGraphDriver::HandleSetWeatherStateImmediate(const FJWeatherState& NewState)
+{
+	bIsTransitioning = false;
+	TargetPreset = nullptr;
+	ActiveTransitionCurve = nullptr;
+	TransitionElapsed = 0.0f;
+	ActiveTransitionDuration = 0.0f;
+	CurrentState = NewState;
+	TransitionFromState = NewState;
+	TransitionTargetState = NewState;
+	return true;
+}
+
 void UJWeatherTransitionGraphDriver::SetTransitionGraph(UJWeatherTransitionGraph* InGraph, bool bResetState)
 {
 	TransitionGraph = InGraph;
@@ -129,6 +176,11 @@ void UJWeatherTransitionGraphDriver::SetRandomSeed(int32 NewSeed)
 {
 	RandomSeed = NewSeed;
 	RandomStream.Initialize(RandomSeed);
+
+	if (!bIsTransitioning && IsValid(TransitionGraph) && IsValid(CurrentPreset))
+	{
+		ScheduleNextHold();
+	}
 }
 
 void UJWeatherTransitionGraphDriver::ForceTransitionToPreset(UJWeatherPreset* InTargetPreset, float TransitionDuration)
@@ -276,12 +328,18 @@ void UJWeatherTransitionGraphDriver::ResetFromGraph()
 		TransitionFromState = CurrentState;
 		TransitionTargetState = CurrentState;
 		ScheduleNextHold();
+
+		if (UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get())
+		{
+			Subsystem->NotifyDriverPresetTransition(nullptr, StartPreset, 0.0f, CurrentState, true, RandomSeed);
+		}
 	}
 	else
 	{
 		CurrentPreset = nullptr;
 		if (UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get())
 		{
+			CurrentPreset = Subsystem->GetCurrentPreset();
 			CurrentState = Subsystem->GetCurrentGlobalWeather();
 		}
 		else
@@ -399,6 +457,7 @@ void UJWeatherTransitionGraphDriver::StartTransition(UJWeatherPreset* InTargetPr
 		return;
 	}
 
+	UJWeatherPreset* PreviousPreset = CurrentPreset;
 	const FJWeatherState TargetState = InTargetPreset->BuildWeatherState();
 	RemainingHoldTime = 0.0f;
 
@@ -424,5 +483,10 @@ void UJWeatherTransitionGraphDriver::StartTransition(UJWeatherPreset* InTargetPr
 		ActiveTransitionDuration = Duration;
 		ActiveTransitionCurve = InTargetPreset->TransitionCurve;
 		bIsTransitioning = true;
+	}
+
+	if (UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get())
+	{
+		Subsystem->NotifyDriverPresetTransition(PreviousPreset, InTargetPreset, FMath::Max(0.0f, Duration), CurrentState, true, RandomSeed);
 	}
 }

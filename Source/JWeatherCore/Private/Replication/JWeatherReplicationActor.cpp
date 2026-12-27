@@ -63,6 +63,7 @@ void AJWeatherReplicationActor::GetLifetimeReplicatedProps(TArray<FLifetimePrope
 	Params.bIsPushBased = true;
 
 	DOREPLIFETIME_WITH_PARAMS_FAST(AJWeatherReplicationActor, ReplicatedGlobalState, Params);
+	DOREPLIFETIME_WITH_PARAMS_FAST(AJWeatherReplicationActor, ReplicatedSurfaceState, Params);
 	DOREPLIFETIME_WITH_PARAMS_FAST(AJWeatherReplicationActor, ReplicatedStormCells, Params);
 }
 
@@ -96,8 +97,9 @@ void AJWeatherReplicationActor::ServerSyncSurfaceState(const FJWeatherSurfaceSim
 		return;
 	}
 
-	ReplicatedGlobalState.ReplicatedSurfaceState = SurfaceState;
-	MARK_PROPERTY_DIRTY_FROM_NAME(AJWeatherReplicationActor, ReplicatedGlobalState, this);
+	ReplicatedSurfaceState.SurfaceState = SurfaceState;
+	ReplicatedSurfaceState.bHasValidState = true;
+	MARK_PROPERTY_DIRTY_FROM_NAME(AJWeatherReplicationActor, ReplicatedSurfaceState, this);
 }
 
 void AJWeatherReplicationActor::ServerAddOrUpdateStormCell(const FJWeatherStormCell& Cell)
@@ -168,6 +170,12 @@ float AJWeatherReplicationActor::GetServerTimeSeconds() const
 	return static_cast<float>(World->GetTimeSeconds());
 }
 
+bool AJWeatherReplicationActor::HasReplicatedGameStateClock() const
+{
+	const UWorld* World = GetWorld();
+	return World != nullptr && World->GetGameState() != nullptr;
+}
+
 void AJWeatherReplicationActor::HandleStormCellsReplicated()
 {
 	OnReplicatedStormCellsChanged.Broadcast(BuildStormCellsSnapshot());
@@ -176,4 +184,9 @@ void AJWeatherReplicationActor::HandleStormCellsReplicated()
 void AJWeatherReplicationActor::OnRep_GlobalState()
 {
 	OnReplicatedGlobalStateChanged.Broadcast(ReplicatedGlobalState);
+}
+
+void AJWeatherReplicationActor::OnRep_SurfaceState()
+{
+	OnReplicatedSurfaceStateChanged.Broadcast(ReplicatedSurfaceState);
 }

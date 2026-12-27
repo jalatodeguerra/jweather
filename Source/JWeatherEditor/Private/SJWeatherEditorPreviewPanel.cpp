@@ -137,21 +137,20 @@ namespace JWeatherPreviewPanelInternal
 
 	static FText MoonPhaseToText(const float RawPhase)
 	{
-		const float Phase = FMath::Frac(RawPhase);
-		const float DistFromFull = FMath::Abs(Phase - 0.5f);
-		if (DistFromFull <= 0.0625f)
+		const float Phase = FMath::Clamp(RawPhase, 0.0f, 1.0f);
+		if (Phase >= 0.90f)
 		{
 			return LOCTEXT("MoonPhaseFull", "Full");
 		}
-		if (DistFromFull <= 0.1875f)
+		if (Phase >= 0.62f)
 		{
 			return LOCTEXT("MoonPhaseGibbous", "Gibbous");
 		}
-		if (DistFromFull <= 0.3125f)
+		if (Phase >= 0.38f)
 		{
 			return LOCTEXT("MoonPhaseHalf", "Half");
 		}
-		if (DistFromFull <= 0.4375f)
+		if (Phase >= 0.08f)
 		{
 			return LOCTEXT("MoonPhaseCrescent", "Crescent");
 		}
@@ -670,7 +669,7 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 							{
 								return SkyRig->GetEffectiveMoonPhase();
 							}
-							return 0.5f;
+							return 1.0f;
 						}),
 						[this](const float NewPhase)
 						{
@@ -686,7 +685,7 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 								LastActionMessage = LOCTEXT("NoSkyRigMoonPhase", "No AJWeatherDefaultSkyRig found in target world.");
 							}
 						},
-						LOCTEXT("MoonPhaseTip", "Scrub lunar phase (0.0 = New, 0.25 = Half, 0.5 = Full, 0.75 = Half, 1.0 = New) on the active AJWeatherDefaultSkyRig."))
+						LOCTEXT("MoonPhaseTip", "Scrub lunar phase (0.0 = New, 0.5 = Half, 1.0 = Full) on the active AJWeatherDefaultSkyRig."))
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()

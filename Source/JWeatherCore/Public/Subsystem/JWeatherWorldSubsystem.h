@@ -12,6 +12,7 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "JWeatherWorldSubsystem.generated.h"
 
+class AGameStateBase;
 class AJWeatherExclusionVolume;
 class AJWeatherReplicationActor;
 class AJWeatherVolume;
@@ -21,6 +22,7 @@ class UJWeatherModule;
 class UJWeatherOcclusionComponent;
 class UJWeatherPreset;
 struct FJWeatherReplicatedGlobalState;
+struct FJWeatherReplicatedSurfaceState;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FJWeatherOnPresetChanged, UJWeatherPreset*, NewPreset);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FJWeatherOnStateUpdated, const FJWeatherState&, ResolvedState);
@@ -64,6 +66,19 @@ public:
 
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Spatial")
 	float GetWeatherTimeSeconds() const;
+
+	/** Returns the monotonically integrated cloud wind drift phase shared by sky and surface MPC modules. */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Subsystem")
+	float GetAccumulatedCloudWindDrift() const { return AccumulatedCloudWindDrift; }
+
+	/** Called by active UJWeatherDriver subclasses when they initiate or reset to a preset transition. */
+	void NotifyDriverPresetTransition(
+		UJWeatherPreset* FromPreset,
+		UJWeatherPreset* TargetPreset,
+		float TransitionDuration,
+		const FJWeatherState& DriverState,
+		bool bUpdateSeed = false,
+		int32 NewSeed = 0);
 
 	// Driver
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Subsystem")
@@ -141,6 +156,9 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Occlusion")
 	float GetShelterFactorAtLocation(const FVector& WorldLocation) const;
 
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Occlusion")
+	float GetShelterFactorForChannel(const FVector& WorldLocation, EJWeatherShelterChannel Channel) const;
+
 	// Multiplayer replication
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Replication")
 	void RegisterReplicationActor(AJWeatherReplicationActor* Actor);
@@ -174,7 +192,9 @@ protected:
 
 private:
 	void HandleReplicatedGlobalStateChanged(const FJWeatherReplicatedGlobalState& State);
+	void HandleReplicatedSurfaceStateChanged(const FJWeatherReplicatedSurfaceState& State);
 	void HandleReplicatedStormCellsChanged(const TArray<FJWeatherStormCell>& Cells);
+	void HandleGameStateSet(AGameStateBase* InGameState);
 	void PruneExpiredStormCells(float CurrentWeatherTime);
 
 	UPROPERTY(Transient)
@@ -212,11 +232,23 @@ private:
 	TWeakObjectPtr<AJWeatherReplicationActor> ReplicationActor;
 
 	FDelegateHandle ReplicatedGlobalStateHandle;
+	FDelegateHandle ReplicatedSurfaceStateHandle;
 	FDelegateHandle ReplicatedStormCellsHandle;
+	FDelegateHandle GameStateSetHandle;
+
+	FSoftObjectPath LastReplicatedFromPresetPath;
+	FSoftObjectPath LastReplicatedTargetPresetPath;
+	float LastReplicatedTransitionStartTime = -1.0f;
+	float LastReplicatedTransitionDuration = -1.0f;
+	int32 LastReplicatedRandomSeed = 0;
+	bool bHasAppliedReplicatedGlobalState = false;
+	bool bPendingGameStateClockResync = false;
+	bool bDriverNotifiedTransition = false;
 
 	int32 NextStormCellId = 1;
 	int32 CurrentSeed = 1337;
 	float WeatherTimeSeconds = 0.0f;
+	float AccumulatedCloudWindDrift = 0.0f;
 	float TransitionElapsed = 0.0f;
 	float ActiveTransitionDuration = 0.0f;
 	float SurfaceSyncAccumulator = 0.0f;

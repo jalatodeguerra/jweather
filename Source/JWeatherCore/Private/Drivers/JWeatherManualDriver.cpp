@@ -13,6 +13,7 @@ void UJWeatherManualDriver::InitializeDriver_Implementation(UJWeatherWorldSubsys
 
 	if (!bHasExplicitState && IsValid(InSubsystem))
 	{
+		TargetPreset = InSubsystem->GetCurrentPreset();
 		CurrentState = InSubsystem->GetCurrentGlobalWeather();
 		TransitionFromState = CurrentState;
 		TransitionTargetState = CurrentState;
@@ -53,6 +54,18 @@ void UJWeatherManualDriver::EvaluateGlobalWeather_Implementation(FJWeatherState&
 	OutState = CurrentState;
 }
 
+bool UJWeatherManualDriver::HandleSetWeatherPreset(UJWeatherPreset* Preset, float TransitionDuration)
+{
+	SetTargetPreset(Preset, TransitionDuration);
+	return true;
+}
+
+bool UJWeatherManualDriver::HandleSetWeatherStateImmediate(const FJWeatherState& NewState)
+{
+	SetWeatherStateImmediate(NewState);
+	return true;
+}
+
 void UJWeatherManualDriver::SetTargetPreset(UJWeatherPreset* Preset, float TransitionDuration)
 {
 	if (!IsValid(Preset))
@@ -63,6 +76,7 @@ void UJWeatherManualDriver::SetTargetPreset(UJWeatherPreset* Preset, float Trans
 
 	const float EffectiveDuration = (TransitionDuration < 0.0f) ? Preset->DefaultTransitionDuration : TransitionDuration;
 	const FJWeatherState TargetState = Preset->BuildWeatherState();
+	UJWeatherPreset* PreviousPreset = TargetPreset;
 
 	TargetPreset = Preset;
 	bManualBlendActive = false;
@@ -88,6 +102,11 @@ void UJWeatherManualDriver::SetTargetPreset(UJWeatherPreset* Preset, float Trans
 		ActiveTransitionCurve = Preset->TransitionCurve;
 		TransitionAlpha = 0.0f;
 		bIsTransitioning = true;
+	}
+
+	if (UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get())
+	{
+		Subsystem->NotifyDriverPresetTransition(PreviousPreset, Preset, FMath::Max(0.0f, EffectiveDuration), CurrentState, false);
 	}
 }
 

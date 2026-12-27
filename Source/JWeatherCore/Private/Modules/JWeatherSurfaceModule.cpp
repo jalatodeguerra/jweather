@@ -19,21 +19,91 @@ UJWeatherSurfaceModule::UJWeatherSurfaceModule()
 
 UMaterialParameterCollection* UJWeatherSurfaceModule::ResolveTargetMPC() const
 {
+	const TSoftObjectPtr<UMaterialParameterCollection>* DesiredSoftMPC = nullptr;
 	if (!OverrideMPC.IsNull())
 	{
-		if (UMaterialParameterCollection* LoadedOverride = OverrideMPC.LoadSynchronous())
+		DesiredSoftMPC = &OverrideMPC;
+	}
+	else
+	{
+		const UJWeatherSettings* Settings = GetDefault<UJWeatherSettings>();
+		if (Settings && !Settings->WeatherMPC.IsNull())
 		{
-			return LoadedOverride;
+			DesiredSoftMPC = &Settings->WeatherMPC;
 		}
 	}
 
-	const UJWeatherSettings* Settings = GetDefault<UJWeatherSettings>();
-	if (Settings && !Settings->WeatherMPC.IsNull())
+	if (!DesiredSoftMPC)
 	{
-		return Settings->WeatherMPC.LoadSynchronous();
+		CachedMPCAsset.Reset();
+		CachedMPCPath.Reset();
+		FailedMPCPath.Reset();
+		return nullptr;
 	}
 
-	return nullptr;
+	const FSoftObjectPath DesiredPath = DesiredSoftMPC->ToSoftObjectPath();
+	if (UMaterialParameterCollection* Cached = CachedMPCAsset.Get())
+	{
+		if (CachedMPCPath == DesiredPath)
+		{
+			return Cached;
+		}
+	}
+
+	if (FailedMPCPath == DesiredPath)
+	{
+		return nullptr;
+	}
+
+	UMaterialParameterCollection* Loaded = DesiredSoftMPC->LoadSynchronous();
+	if (Loaded)
+	{
+		CachedMPCAsset = Loaded;
+		CachedMPCPath = DesiredPath;
+		FailedMPCPath.Reset();
+	}
+	else
+	{
+		CachedMPCAsset.Reset();
+		CachedMPCPath.Reset();
+		FailedMPCPath = DesiredPath;
+	}
+
+	return Loaded;
+}
+
+void UJWeatherSurfaceModule::DeinitializeModule_Implementation()
+{
+	CachedMPCAsset.Reset();
+	CachedMPCPath.Reset();
+	FailedMPCPath.Reset();
+	CachedMPCInstance.Reset();
+
+	Super::DeinitializeModule_Implementation();
+}
+
+UMaterialParameterCollectionInstance* UJWeatherSurfaceModule::ResolveMPCInstance(const UWorld* World)
+{
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	UMaterialParameterCollection* MPC = ResolveTargetMPC();
+	if (!MPC)
+	{
+		CachedMPCInstance.Reset();
+		return nullptr;
+	}
+
+	UMaterialParameterCollectionInstance* Instance = CachedMPCInstance.Get();
+	if (!Instance || Instance->GetCollection() != MPC)
+	{
+		Instance = World->GetParameterCollectionInstance(MPC);
+		CachedMPCInstance = Instance;
+	}
+
+	return Instance;
 }
 
 void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherState& ResolvedState, float DeltaTime)
@@ -47,13 +117,7 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 		return;
 	}
 
-	UMaterialParameterCollection* MPC = ResolveTargetMPC();
-	if (!MPC)
-	{
-		return;
-	}
-
-	UMaterialParameterCollectionInstance* MPCInstance = World->GetParameterCollectionInstance(MPC);
+	UMaterialParameterCollectionInstance* MPCInstance = ResolveMPCInstance(World);
 	if (!MPCInstance)
 	{
 		return;
@@ -111,14 +175,15 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_WindDirection, FLinearColor(1.0f, 0.0f, 0.0f, 0.0f));
 	}
 
-	// Clouds fragment
+	// Clouds fragment (JW_CloudWindDrift uses the subsystem's integrated phase to prevent UV jumps on transitions)
+	const float AccumulatedCloudDrift = Subsystem->GetAccumulatedCloudWindDrift();
 	if (const FJWeatherCloudFragment* Clouds = ResolvedState.FindFragment<FJWeatherCloudFragment>())
 	{
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudCoverage, Clouds->Coverage);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudDensity, Clouds->Density);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudAltitudeKm, Clouds->AltitudeKm);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLayerHeightKm, Clouds->LayerHeightKm);
-		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, Clouds->WindDriftSpeed);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, AccumulatedCloudDrift);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLightAttenuation, Clouds->LightAttenuation);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudType, static_cast<float>(Clouds->CloudType));
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CirrusCoverage, Clouds->CirrusCoverage);
@@ -142,7 +207,7 @@ void UJWeatherSurfaceModule::ApplyWeatherState_Implementation(const FJWeatherSta
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudDensity, 0.0f);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudAltitudeKm, 2.0f);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLayerHeightKm, 4.0f);
-		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, 0.0f);
+		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, AccumulatedCloudDrift);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudLightAttenuation, 0.0f);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudType, 0.0f);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CirrusCoverage, 0.0f);

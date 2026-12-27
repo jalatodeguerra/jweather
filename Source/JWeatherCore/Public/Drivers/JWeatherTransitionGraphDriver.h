@@ -103,6 +103,8 @@ public:
 	virtual void InitializeDriver_Implementation(UJWeatherWorldSubsystem* InSubsystem) override;
 	virtual void TickDriver_Implementation(float DeltaTime) override;
 	virtual void EvaluateGlobalWeather_Implementation(FJWeatherState& OutState) override;
+	virtual bool HandleSetWeatherPreset(UJWeatherPreset* Preset, float TransitionDuration) override;
+	virtual bool HandleSetWeatherStateImmediate(const FJWeatherState& NewState) override;
 
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Driver|Graph")
 	void SetTransitionGraph(UJWeatherTransitionGraph* InGraph, bool bResetState = true);

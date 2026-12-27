@@ -69,6 +69,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Audio")
 	bool bPlayAudioInEditorWorlds = false;
 
+	/** Minimum time (seconds) to keep unified ambience alive after triggering thunder so its decay tail is not cut off. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Audio", meta = (ClampMin = "0.0"))
+	float ThunderTailHoldSeconds = 3.5f;
+
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Audio")
 	float QueueThunderForStrike(const FVector& StrikeLocation, float DistanceCm, float Intensity = 1.0f);
 
@@ -91,6 +95,7 @@ private:
 		TSoftObjectPtr<USoundBase>& ActiveSoundRef,
 		const TSoftObjectPtr<USoundBase>& DesiredSoundRef,
 		bool bShouldPlay,
+		bool bUseInternalMetaSoundGainAndLPF,
 		float VolumeMultiplier,
 		float RainIntensity,
 		float SnowIntensity,
@@ -131,9 +136,11 @@ private:
 
 	TSoftObjectPtr<USoundBase> ActiveRainSoundRef;
 	TSoftObjectPtr<USoundBase> ActiveWindSoundRef;
+	mutable TSet<FSoftObjectPath> FailedSoundPaths;
 
 	float SmoothedShelterFactor = 0.0f;
 	float CurrentLowPassCutoffHz = 20000.0f;
 	float CachedMinThunderDelaySeconds = 0.5f;
 	float CachedMaxThunderDelaySeconds = 5.0f;
+	float ThunderTailRemainingSeconds = 0.0f;
 };

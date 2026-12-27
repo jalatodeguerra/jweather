@@ -13,6 +13,8 @@
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/PackageName.h"
+#include "Modules/JWeatherSkyAtmosphereModule.h"
+#include "Net/UnrealNetwork.h"
 #include "Subsystem/JWeatherWorldSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -36,6 +38,11 @@ namespace JWeatherSkyRigConstants
 AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	bAlwaysRelevant = true;
+	SetReplicateMovement(false);
+	SetNetUpdateFrequency(1.0f);
+	SetMinNetUpdateFrequency(0.25f);
 
 	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
 	SetRootComponent(SceneRoot);
@@ -122,6 +129,11 @@ AJWeatherDefaultSkyRig::AJWeatherDefaultSkyRig()
 
 float AJWeatherDefaultSkyRig::WrapTimeOfDayHours(float Hours)
 {
+	if (!FMath::IsFinite(Hours))
+	{
+		return 0.0f;
+	}
+
 	float Wrapped = FMath::Fmod(Hours, JWeatherSkyRigConstants::HoursPerDay);
 	if (Wrapped < 0.0f)
 	{
@@ -240,16 +252,53 @@ float AJWeatherDefaultSkyRig::GetEffectiveMoonPhase() const
 		return FMath::Clamp(MoonPhase, 0.0f, 1.0f);
 	}
 
-	const float CycleDay = FMath::Fmod(
-		FMath::Max(0.0f, static_cast<float>(DayOfYear)),
-		JWeatherSkyRigConstants::SynodicMonthDays);
-	const float ComputedPhase = 0.5f * (1.0f - FMath::Cos(2.0f * PI * CycleDay / JWeatherSkyRigConstants::SynodicMonthDays));
+	// Continuous lunar day across years and hours so phase progresses smoothly without snapping at year rollover.
+	const double TotalDays =
+		static_cast<double>(FMath::Max(1, Year) - 1) * static_cast<double>(JWeatherSkyRigConstants::DaysPerYear)
+		+ static_cast<double>(FMath::Max(1, DayOfYear) - 1)
+		+ static_cast<double>(WrapTimeOfDayHours(TimeOfDayHours)) / static_cast<double>(JWeatherSkyRigConstants::HoursPerDay);
+	const double CycleDay = FMath::Fmod(FMath::Max(0.0, TotalDays), static_cast<double>(JWeatherSkyRigConstants::SynodicMonthDays));
+	const float ComputedPhase = static_cast<float>(
+		0.5 * (1.0 - FMath::Cos(2.0 * static_cast<double>(PI) * CycleDay / static_cast<double>(JWeatherSkyRigConstants::SynodicMonthDays))));
 	return FMath::Clamp(ComputedPhase, 0.0f, 1.0f);
 }
 
 float AJWeatherDefaultSkyRig::GetNightFactor() const
 {
 	return ComputeNightFactor(GetSunElevationDegrees_Implementation());
+}
+
+bool AJWeatherDefaultSkyRig::IsDrivenBySkyAtmosphereModule() const
+{
+	if (HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+	{
+		return false;
+	}
+
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	const UJWeatherWorldSubsystem* Subsystem = World->GetSubsystem<UJWeatherWorldSubsystem>();
+	if (!Subsystem)
+	{
+		return false;
+	}
+
+	for (const TObjectPtr<UJWeatherModule>& Module : Subsystem->GetModules())
+	{
+		if (const UJWeatherSkyAtmosphereModule* SkyModule = Cast<UJWeatherSkyAtmosphereModule>(Module.Get()))
+		{
+			if (SkyModule->IsDrivingSkyRig(this))
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
 }
 
 void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
@@ -263,11 +312,15 @@ void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
 	const float SunFade = ComputeTwilightFade(SunElevationDegrees);
 	const float MoonFade = ComputeTwilightFade(MoonElevationDegrees);
 	const float EffectivePhase = GetEffectiveMoonPhase();
+	const bool bDrivenByWeatherModule = IsDrivenBySkyAtmosphereModule();
 
 	if (SunLightComponent)
 	{
 		SunLightComponent->SetWorldRotation((-SunDir).Rotation());
-		SunLightComponent->SetIntensity(FMath::Max(0.0f, BaseSunIntensity) * SunFade);
+		if (!bDrivenByWeatherModule)
+		{
+			SunLightComponent->SetIntensity(FMath::Max(0.0f, BaseSunIntensity) * SunFade);
+		}
 
 		const bool bSunVisible = SunElevationDegrees > JWeatherSkyRigConstants::SunVisibleMinElevationDegrees;
 		if (SunLightComponent->GetVisibleFlag() != bSunVisible)
@@ -279,9 +332,12 @@ void AJWeatherDefaultSkyRig::UpdateCelestialTransforms()
 	if (MoonLightComponent)
 	{
 		MoonLightComponent->SetWorldRotation((-MoonDir).Rotation());
-		const float PhaseLighting = FMath::Pow(FMath::Clamp(EffectivePhase, 0.0f, 1.0f), 1.35f);
-		MoonLightComponent->SetIntensity(FMath::Max(0.0f, BaseMoonIntensity) * MoonFade * PhaseLighting);
-		MoonLightComponent->SetLightColor(MoonLightColor, true);
+		if (!bDrivenByWeatherModule)
+		{
+			const float PhaseLighting = FMath::Pow(FMath::Clamp(EffectivePhase, 0.0f, 1.0f), 1.35f);
+			MoonLightComponent->SetIntensity(FMath::Max(0.0f, BaseMoonIntensity) * MoonFade * PhaseLighting);
+			MoonLightComponent->SetLightColor(MoonLightColor, true);
+		}
 
 		const bool bMoonVisible = MoonElevationDegrees > JWeatherSkyRigConstants::TwilightStartDegrees;
 		if (MoonLightComponent->GetVisibleFlag() != bMoonVisible)
@@ -358,9 +414,33 @@ bool AJWeatherDefaultSkyRig::IsNightTime_Implementation() const
 	return GetSunElevationDegrees_Implementation() < 0.0f;
 }
 
+void AJWeatherDefaultSkyRig::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
+	DOREPLIFETIME(AJWeatherDefaultSkyRig, TimeOfDayHours);
+	DOREPLIFETIME(AJWeatherDefaultSkyRig, bAdvanceTime);
+	DOREPLIFETIME(AJWeatherDefaultSkyRig, DayLengthMinutes);
+	DOREPLIFETIME(AJWeatherDefaultSkyRig, MoonPhase);
+	DOREPLIFETIME(AJWeatherDefaultSkyRig, bAutoLunarPhaseFromCalendar);
+	DOREPLIFETIME(AJWeatherDefaultSkyRig, Year);
+	DOREPLIFETIME(AJWeatherDefaultSkyRig, DayOfYear);
+}
+
+void AJWeatherDefaultSkyRig::OnRep_CelestialClock()
+{
+	TimeOfDayHours = WrapTimeOfDayHours(TimeOfDayHours);
+	UpdateCelestialTransforms();
+}
+
 void AJWeatherDefaultSkyRig::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
+	if (HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+	{
+		return;
+	}
+
 	TimeOfDayHours = WrapTimeOfDayHours(TimeOfDayHours);
 	UpdateCelestialTransforms();
 	RegisterWithWeatherSubsystem();
@@ -376,6 +456,18 @@ void AJWeatherDefaultSkyRig::PostRegisterAllComponents()
 
 	UpdateCelestialTransforms();
 	RegisterWithWeatherSubsystem();
+}
+
+void AJWeatherDefaultSkyRig::PostUnregisterAllComponents()
+{
+	UnregisterFromWeatherSubsystem();
+	Super::PostUnregisterAllComponents();
+}
+
+void AJWeatherDefaultSkyRig::Destroyed()
+{
+	UnregisterFromWeatherSubsystem();
+	Super::Destroyed();
 }
 
 void AJWeatherDefaultSkyRig::BeginPlay()
@@ -407,7 +499,8 @@ void AJWeatherDefaultSkyRig::Tick(float DeltaTime)
 	}
 
 	const float DayLengthSeconds = DayLengthMinutes * JWeatherSkyRigConstants::SecondsPerMinute;
-	const float HoursDelta = (FMath::Max(DeltaTime, 0.0f) / DayLengthSeconds) * JWeatherSkyRigConstants::HoursPerDay;
+	const float SafeDelta = FMath::IsFinite(DeltaTime) ? FMath::Max(DeltaTime, 0.0f) : 0.0f;
+	const float HoursDelta = (SafeDelta / DayLengthSeconds) * JWeatherSkyRigConstants::HoursPerDay;
 	FJWeatherCalendarDate Date = GetCalendarDate();
 	Date.AdvanceHours(HoursDelta);
 	Year = Date.Year;
@@ -432,6 +525,7 @@ void AJWeatherDefaultSkyRig::ApplyMoonDiscMaterialIfNeeded()
 	CachedMoonDiscMaterialPath = DesiredPath;
 	if (DesiredPath.IsNull())
 	{
+		MoonDiscComponent->SetMaterial(0, nullptr);
 		return;
 	}
 
@@ -463,6 +557,7 @@ void AJWeatherDefaultSkyRig::ApplySkyBackdropMaterialIfNeeded()
 	CachedSkyBackdropMaterialPath = DesiredPath;
 	if (DesiredPath.IsNull())
 	{
+		SkyBackdropComponent->SetMaterial(0, nullptr);
 		return;
 	}
 
@@ -493,7 +588,10 @@ void AJWeatherDefaultSkyRig::RegisterWithWeatherSubsystem()
 
 	if (UJWeatherWorldSubsystem* Subsystem = World->GetSubsystem<UJWeatherWorldSubsystem>())
 	{
-		Subsystem->RegisterTimeProvider(this);
+		if (Subsystem->GetTimeProvider() == nullptr || Subsystem->GetTimeProvider() == this)
+		{
+			Subsystem->RegisterTimeProvider(this);
+		}
 	}
 }
 

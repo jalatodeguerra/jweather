@@ -24,6 +24,8 @@ public:
 	virtual void InitializeDriver_Implementation(UJWeatherWorldSubsystem* InSubsystem) override;
 	virtual void TickDriver_Implementation(float DeltaTime) override;
 	virtual void EvaluateGlobalWeather_Implementation(FJWeatherState& OutState) override;
+	virtual bool HandleSetWeatherPreset(UJWeatherPreset* Preset, float TransitionDuration) override;
+	virtual bool HandleSetWeatherStateImmediate(const FJWeatherState& NewState) override;
 
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Driver|Manual")
 	void SetTargetPreset(UJWeatherPreset* Preset, float TransitionDuration = -1.0f);
