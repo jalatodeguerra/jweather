@@ -188,6 +188,32 @@ bool FJWeatherGameplayQueriesAndThresholdsTest::RunTest(const FString& Parameter
 	Subsystem->RegisterModule(WindModule);
 	Subsystem->RegisterModule(AudioModule);
 
+	int32 ThresholdCrossedCount = 0;
+	int32 ThresholdActivatedCount = 0;
+	int32 ThresholdClearedCount = 0;
+	int32 LightningCallbackCount = 0;
+	float LastStrikeIntensity = 0.0f;
+
+	GameplayModule->OnWeatherThresholdCrossedNative.AddLambda(
+		[&ThresholdCrossedCount, &ThresholdActivatedCount, &ThresholdClearedCount](FName /*ConditionName*/, bool bIsActive)
+		{
+			++ThresholdCrossedCount;
+			if (bIsActive)
+			{
+				++ThresholdActivatedCount;
+			}
+			else
+			{
+				++ThresholdClearedCount;
+			}
+		});
+	GameplayModule->OnLightningStrikeNative.AddLambda(
+		[&LightningCallbackCount, &LastStrikeIntensity](const FVector& /*Location*/, float /*DistanceCm*/, float FlashIntensity)
+		{
+			++LightningCallbackCount;
+			LastStrikeIntensity = FlashIntensity;
+		});
+
 	// Apply clear state first
 	FJWeatherState ClearState;
 	ClearState.ActivePresetTag = JWeatherPhase3TestHelpers::GetOrAddTestTag(TEXT("JWeather.Test.Clear"));
@@ -213,6 +239,7 @@ bool FJWeatherGameplayQueriesAndThresholdsTest::RunTest(const FString& Parameter
 	TestFalse(TEXT("Clear.NotHeavySnow"), GameplayModule->IsSnowingHeavily());
 	TestFalse(TEXT("Clear.NotHighWind"), GameplayModule->IsHighWind());
 	TestFalse(TEXT("Clear.NotFreezing"), GameplayModule->IsFreezing());
+	TestEqual(TEXT("Clear.NoThresholdsCrossed"), ThresholdCrossedCount, 0);
 	TestEqual(TEXT("Clear.Temperature"), GameplayModule->GetTemperatureAtLocation(FVector::ZeroVector), 20.0f, 1e-2f);
 	TestEqual(TEXT("Clear.Wetness"), GameplayModule->GetWetnessAtLocation(FVector::ZeroVector), 0.0f, 1e-2f);
 
@@ -243,6 +270,8 @@ bool FJWeatherGameplayQueriesAndThresholdsTest::RunTest(const FString& Parameter
 	TestTrue(TEXT("Storm.IsFreezing"), GameplayModule->IsFreezing());
 	TestTrue(TEXT("Storm.IsHighWind"), GameplayModule->IsHighWind());
 	TestFalse(TEXT("Storm.NotHeavySnow"), GameplayModule->IsSnowingHeavily());
+	TestEqual(TEXT("Storm.ThreeThresholdsActivated"), ThresholdActivatedCount, 3);
+	TestEqual(TEXT("Storm.NoThresholdsClearedYet"), ThresholdClearedCount, 0);
 
 	const float StormVisibility = GameplayModule->GetVisibilityMetersAtLocation(FVector::ZeroVector);
 	TestTrue(TEXT("Storm.VisibilityReduced"), StormVisibility < ClearVisibility);
@@ -259,10 +288,17 @@ bool FJWeatherGameplayQueriesAndThresholdsTest::RunTest(const FString& Parameter
 	TestTrue(TEXT("Wind.CurrentVelocityMagnitudeStrong"), WindVel.Size() >= 20.0f);
 	TestTrue(TEXT("Wind.SampledVelocityNonZero"), SampledWind.Size() > 0.0f);
 
-	// Lightning strike dispatches through subsystem to audio module
+	// Lightning strike dispatches through subsystem to audio module and fires callback
 	TestEqual(TEXT("Audio.InitialPendingThunderZero"), AudioModule->GetPendingThunderCount(), 0);
 	GameplayModule->NotifyLightningStrike(FVector(34300.0, 0.0, 0.0), 34300.0f, 2.5f);
 	TestEqual(TEXT("Audio.PendingThunderQueuedByStrike"), AudioModule->GetPendingThunderCount(), 1);
+	TestEqual(TEXT("Gameplay.LightningCallbackFired"), LightningCallbackCount, 1);
+	TestEqual(TEXT("Gameplay.LightningCallbackIntensity"), LastStrikeIntensity, 2.5f, 1e-3f);
+
+	// Returning to clear state fires threshold clear callbacks
+	GameplayModule->ApplyWeatherState(ClearState, 0.1f);
+	TestEqual(TEXT("Clear.ThreeThresholdsCleared"), ThresholdClearedCount, 3);
+	TestEqual(TEXT("Clear.TotalThresholdEvents"), ThresholdCrossedCount, 6);
 
 	Subsystem->UnregisterModule(AudioModule);
 	Subsystem->UnregisterModule(WindModule);

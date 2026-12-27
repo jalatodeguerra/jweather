@@ -22,6 +22,7 @@ UJWeatherGameplayModule::UJWeatherGameplayModule()
 void UJWeatherGameplayModule::NotifyLightningStrike(const FVector& StrikeLocation, float DistanceCm, float FlashIntensity)
 {
 	OnLightningStrike.Broadcast(StrikeLocation, DistanceCm, FlashIntensity);
+	OnLightningStrikeNative.Broadcast(StrikeLocation, DistanceCm, FlashIntensity);
 
 	if (const UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem())
 	{
@@ -147,6 +148,8 @@ void UJWeatherGameplayModule::DeinitializeModule_Implementation()
 	bIsFreezing = false;
 	OnLightningStrike.Clear();
 	OnWeatherThresholdCrossed.Clear();
+	OnLightningStrikeNative.Clear();
+	OnWeatherThresholdCrossedNative.Clear();
 
 	Super::DeinitializeModule_Implementation();
 }
@@ -191,4 +194,5 @@ void UJWeatherGameplayModule::UpdateThresholdState(bool& bCurrentState, bool bNe
 
 	bCurrentState = bNewState;
 	OnWeatherThresholdCrossed.Broadcast(ConditionName, bNewState);
+	OnWeatherThresholdCrossedNative.Broadcast(ConditionName, bNewState);
 }

@@ -13,3 +13,9 @@ Saved/
 *.VC.opendb
 *.user
 *.log
+Build/
+Platforms/
+*.pdb
+*.modules
+*.target
+.DS_Store
