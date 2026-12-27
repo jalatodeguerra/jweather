@@ -88,15 +88,28 @@ float JW_CloudWorley3D(float3 P)
 {
 	float3 Cell = floor(P);
 	float3 Local = frac(P);
-	float3 BaseOff = step(0.5, Local) - 1.0;
 	float MinDistSq = 4.0;
+	int wx = -1;
+	int wy = -1;
+	int wz = -1;
 	[loop]
-	for (int wi = 0; wi < 8; wi++)
+	for (int wi = 0; wi < 27; wi++)
 	{
-		float3 Nb = BaseOff + float3((float)(wi & 1), (float)((wi >> 1) & 1), (float)(wi >> 2));
+		float3 Nb = float3((float)wx, (float)wy, (float)wz);
 		float3 Jitter = JW_CloudHash33(Cell + Nb);
 		float3 Diff = Nb + Jitter - Local;
 		MinDistSq = min(MinDistSq, dot(Diff, Diff));
+		wx++;
+		if (wx > 1)
+		{
+			wx = -1;
+			wy++;
+			if (wy > 1)
+			{
+				wy = -1;
+				wz++;
+			}
+		}
 	}
 	return saturate(1.0 - sqrt(MinDistSq));
 }
@@ -180,14 +193,14 @@ float JW_EvalGenerationMethod(
 		return JW_CloudFbm3D(SP * 1.08);
 	}
 	// 2 (Worley), 4 (Metaballs), 5 (SDF), 6 (Mesh Displacement):
-	// Unified single flat 8-neighbor cell loop (keeps FXC compile fast & VGPR low while keeping all 4 math models 100% distinct!)
+	// Unified single flat 27-neighbor (3x3x3) cell loop — guarantees C0/C2 continuity across all cell boundaries
+	// (excluded cells are at distance >= 1.16 > max Metaballs/SDF/Mesh support radius) while keeping FXC compile fast & VGPR low.
 	[branch] if (GenMethod == 2 || GenMethod == 4 || GenMethod == 5 || GenMethod == 6)
 	{
 		float LatticeScale = (GenMethod == 2) ? 1.25 : ((GenMethod == 4) ? 0.92 : ((GenMethod == 5) ? 0.96 : 0.88));
 		float3 LP = SP * LatticeScale;
 		float3 Cell = floor(LP);
 		float3 Local = frac(LP);
-		float3 BaseOff = step(0.5, Local) - 1.0;
 
 		float WorleyMinSq = 4.0;
 		float MetaPotential = 0.0;
@@ -197,10 +210,13 @@ float JW_EvalGenerationMethod(
 		float MetaInvR2 = 1.0 / (MetaR * MetaR);
 		float SdfK = lerp(0.10, 0.34, Roundness);
 
+		int cx = -1;
+		int cy = -1;
+		int cz = -1;
 		[loop]
-		for (int ci = 0; ci < 8; ci++)
+		for (int ci = 0; ci < 27; ci++)
 		{
-			float3 Nb = BaseOff + float3((float)(ci & 1), (float)((ci >> 1) & 1), (float)(ci >> 2));
+			float3 Nb = float3((float)cx, (float)cy, (float)cz);
 			float3 NbCell = Cell + Nb;
 			float3 H3 = JW_CloudHash33(NbCell);
 
@@ -242,6 +258,18 @@ float JW_EvalGenerationMethod(
 					float TargetR = lerp(0.32, 0.64, smoothstep(0.18, 0.76, Cluster)) + FacetDisp;
 					float Val = saturate(1.0 - (Len / max(TargetR, 0.14)) * 0.82);
 					MeshBest = max(MeshBest, Val);
+				}
+			}
+
+			cx++;
+			if (cx > 1)
+			{
+				cx = -1;
+				cy++;
+				if (cy > 1)
+				{
+					cy = -1;
+					cz++;
 				}
 			}
 		}

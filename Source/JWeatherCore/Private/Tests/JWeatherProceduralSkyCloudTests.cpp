@@ -515,6 +515,59 @@ bool FJWeatherProceduralAll9GenMethodsTest::RunTest(const FString& Parameters)
 		}
 	}
 
+	// E. Cell-boundary continuity across half-integer (0.5) and integer (0.0/1.0) lattice planes for Worley, Metaballs, SDF, MeshDisplacement
+	{
+		const EJWeatherCloudGenerationMethod LatticeMethods[] = {
+			EJWeatherCloudGenerationMethod::WorleyVoronoi,
+			EJWeatherCloudGenerationMethod::Metaballs,
+			EJWeatherCloudGenerationMethod::SignedDistanceField,
+			EJWeatherCloudGenerationMethod::MeshDisplacement
+		};
+		const float Eps = 1e-3f;
+		for (EJWeatherCloudGenerationMethod Method : LatticeMethods)
+		{
+			FJWeatherCloudLayerConfig Layer;
+			Layer.Shape.Shape = EJWeatherCloudShape::Bubble;
+			Layer.Shape.GenerationMethod = Method;
+			Layer.Shape.Seed = 21.0f;
+			Layer.Shape.Coverage = 0.68f;
+			Layer.Shape.PuffCount = 10;
+			Layer.Shape.Roundness = 0.94f;
+			Layer.Shape.EdgeErosion = 0.02f;
+
+			const float PuffScale = FMath::Lerp(0.75f, 1.85f, FMath::Clamp(static_cast<float>(Layer.Shape.PuffCount) / 16.0f, 0.0f, 1.0f));
+			const float LatticeScale = (Method == EJWeatherCloudGenerationMethod::WorleyVoronoi) ? 1.15f
+				: ((Method == EJWeatherCloudGenerationMethod::Metaballs) ? 0.92f
+				: ((Method == EJWeatherCloudGenerationMethod::SignedDistanceField) ? 0.96f : 0.88f));
+			const float InvTotalScale = 1.0f / (PuffScale * LatticeScale);
+			const FVector3f SeedOff(Layer.Shape.Seed * 0.37f, Layer.Shape.Seed * 0.71f, Layer.Shape.Seed * 0.19f);
+
+			float MaxJump = 0.0f;
+			for (int32 Axis = 0; Axis < 3; ++Axis)
+			{
+				for (int32 b = 0; b < 4; ++b)
+				{
+					const float Boundary = static_cast<float>(b) * 0.5f + 1.0f; // 1.0, 1.5, 2.0, 2.5
+					for (int32 s = 0; s < 5; ++s)
+					{
+						FVector3f LP(0.27f + s * 0.31f, 0.41f + s * 0.23f, 0.33f + s * 0.19f);
+						LP[Axis] = Boundary;
+						FVector3f LPM = LP; LPM[Axis] -= Eps;
+						FVector3f LPP = LP; LPP[Axis] += Eps;
+
+						const FVector3f PM = (LPM / LatticeScale - SeedOff) / PuffScale;
+						const FVector3f PP = (LPP / LatticeScale - SeedOff) / PuffScale;
+						const float VM = FJWeatherProceduralCloudEvaluator::EvaluateGenerationField(Method, PM, Layer);
+						const float VP = FJWeatherProceduralCloudEvaluator::EvaluateGenerationField(Method, PP, Layer);
+						MaxJump = FMath::Max(MaxJump, FMath::Abs(VP - VM));
+					}
+				}
+			}
+			// Continuity threshold across 2*Eps = 0.002 lattice step (continuous fields vary smoothly < 0.06; seams jump > 0.10-0.50)
+			TestTrue(FString::Printf(TEXT("LatticeContinuity[Method=%d] MaxJump=%.5f (InvScale=%.3f)"), static_cast<int32>(Method), MaxJump, InvTotalScale), MaxJump < 0.06f);
+		}
+	}
+
 	return true;
 }
 

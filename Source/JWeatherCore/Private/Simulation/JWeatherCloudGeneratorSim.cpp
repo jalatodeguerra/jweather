@@ -694,47 +694,100 @@ float FJWeatherProceduralCloudEvaluator::EvaluateGenerationField(
 
 	case EJWeatherCloudGenerationMethod::Metaballs:
 	{
-		const FVector3f Cell(FMath::FloorToFloat(SP.X), FMath::FloorToFloat(SP.Y), FMath::FloorToFloat(SP.Z));
-		const FVector3f Local = SP - Cell;
-		float Potential = 0.0f;
-		const int32 NumBalls = FMath::Clamp(Layer.Shape.PuffCount / 4 + 2, 2, 6);
-		for (int32 i = 0; i < NumBalls; ++i)
+		const FVector3f LP = SP * 0.92f;
+		const FVector3f Cell(FMath::FloorToFloat(LP.X), FMath::FloorToFloat(LP.Y), FMath::FloorToFloat(LP.Z));
+		const FVector3f Local = LP - Cell;
+		const float MetaR = FMath::Lerp(0.58f, 0.86f, FMath::Clamp(Layer.Shape.Roundness, 0.0f, 1.0f));
+		const float MetaInvR2 = 1.0f / (MetaR * MetaR);
+		float MetaPotential = 0.0f;
+		for (int32 Z = -1; Z <= 1; ++Z)
 		{
-			const FVector3f C = Hash33(Cell + FVector3f(static_cast<float>(i) * 3.17f, static_cast<float>(i) * 5.41f, 1.13f));
-			const float R = FMath::Lerp(0.28f, 0.52f, Layer.Shape.Roundness);
-			const float DistSq = (Local - C).SizeSquared();
-			Potential += (R * R) / FMath::Max(DistSq + 0.035f, 0.035f);
+			for (int32 Y = -1; Y <= 1; ++Y)
+			{
+				for (int32 X = -1; X <= 1; ++X)
+				{
+					const FVector3f Nb(static_cast<float>(X), static_cast<float>(Y), static_cast<float>(Z));
+					const FVector3f NbCell = Cell + Nb;
+					const FVector3f H3 = Hash33(NbCell);
+					const FVector3f HalfCell(FMath::FloorToFloat(NbCell.X * 0.5f), FMath::FloorToFloat(NbCell.Y * 0.5f), FMath::FloorToFloat(NbCell.Z * 0.5f));
+					const float Cluster = Hash31(HalfCell + FVector3f(Layer.Shape.Seed * 0.13f)) * 0.65f + H3.X * 0.35f;
+					const FVector3f Center = Nb + FVector3f(0.16f) + H3 * 0.68f;
+					const float DistSq = (Local - Center).SizeSquared();
+					const float Weight = FMath::SmoothStep(0.24f, 0.78f, Cluster) * FMath::Lerp(0.65f, 1.35f, H3.Z);
+					const float Q = FMath::Clamp(1.0f - DistSq * MetaInvR2, 0.0f, 1.0f);
+					MetaPotential += Weight * Q * Q * Q;
+				}
+			}
 		}
-		return FMath::Clamp((Potential - 0.85f) * 0.45f, 0.0f, 1.0f);
+		return FMath::Clamp(MetaPotential * 0.98f, 0.0f, 1.0f);
 	}
 
 	case EJWeatherCloudGenerationMethod::SignedDistanceField:
 	{
-		const FVector3f Cell(FMath::FloorToFloat(SP.X), FMath::FloorToFloat(SP.Y), FMath::FloorToFloat(SP.Z));
-		const FVector3f Local = (SP - Cell) - FVector3f(0.5f, 0.5f, 0.5f);
-		const float K = FMath::Lerp(0.08f, 0.32f, Layer.Shape.Roundness);
-		const float D0 = (Local - FVector3f(-0.14f, 0.0f, 0.02f)).Size() - 0.34f;
-		const float D1 = (Local - FVector3f(0.16f, 0.08f, 0.08f)).Size() - 0.28f;
-		const float D2 = (Local - FVector3f(0.02f, -0.14f, -0.04f)).Size() - 0.26f;
-		const float UnionD = SmoothMin(SmoothMin(D0, D1, K), D2, K);
-		const float ErodedD = UnionD + (Perlin3D(SP * 3.1f) - 0.5f) * Layer.Shape.EdgeErosion * 0.24f;
-		return FMath::Clamp(0.5f - ErodedD * 2.2f, 0.0f, 1.0f);
+		const FVector3f LP = SP * 0.96f;
+		const FVector3f Cell(FMath::FloorToFloat(LP.X), FMath::FloorToFloat(LP.Y), FMath::FloorToFloat(LP.Z));
+		const FVector3f Local = LP - Cell;
+		const float Roundness = FMath::Clamp(Layer.Shape.Roundness, 0.0f, 1.0f);
+		const float SdfK = FMath::Lerp(0.10f, 0.34f, Roundness);
+		float SdfMinD = 2.0f;
+		for (int32 Z = -1; Z <= 1; ++Z)
+		{
+			for (int32 Y = -1; Y <= 1; ++Y)
+			{
+				for (int32 X = -1; X <= 1; ++X)
+				{
+					const FVector3f Nb(static_cast<float>(X), static_cast<float>(Y), static_cast<float>(Z));
+					const FVector3f NbCell = Cell + Nb;
+					const FVector3f H3 = Hash33(NbCell);
+					const FVector3f HalfCell(FMath::FloorToFloat(NbCell.X * 0.5f), FMath::FloorToFloat(NbCell.Y * 0.5f), FMath::FloorToFloat(NbCell.Z * 0.5f));
+					const float Cluster = Hash31(HalfCell + FVector3f(Layer.Shape.Seed * 0.13f)) * 0.65f + H3.X * 0.35f;
+					const FVector3f Center = Nb + FVector3f(0.16f) + H3 * 0.68f;
+					const float Dist = FMath::Sqrt(FMath::Max((Local - Center).SizeSquared(), 1e-6f));
+					const float Rad = FMath::Lerp(0.16f, 0.56f, FMath::SmoothStep(0.22f, 0.78f, Cluster)) * FMath::Lerp(0.75f, 1.15f, Roundness);
+					SdfMinD = SmoothMin(SdfMinD, Dist - Rad, SdfK);
+				}
+			}
+		}
+		const float ErodedD = SdfMinD + (Perlin3D(LP * 3.0f) - 0.5f) * FMath::Clamp(Layer.Shape.EdgeErosion, 0.0f, 1.0f) * 0.18f;
+		return FMath::Clamp(0.54f - ErodedD * 1.95f, 0.0f, 1.0f);
 	}
 
 	case EJWeatherCloudGenerationMethod::MeshDisplacement:
 	{
-		const FVector3f Cell(FMath::FloorToFloat(SP.X), FMath::FloorToFloat(SP.Y), FMath::FloorToFloat(SP.Z));
-		const FVector3f Local = (SP - Cell) - FVector3f(0.5f, 0.5f, 0.5f);
-		const float Len = Local.Size();
-		const FVector3f Dir = (Len > 1e-4f) ? (Local / Len) : FVector3f(0.0f, 0.0f, 1.0f);
-		// Quantize angular direction to emulate displaced faceted polyhedron vertices
-		const FVector3f QuantDir = (FVector3f(
-			FMath::FloorToFloat(Dir.X * 5.0f + 0.5f) / 5.0f,
-			FMath::FloorToFloat(Dir.Y * 5.0f + 0.5f) / 5.0f,
-			FMath::FloorToFloat(Dir.Z * 5.0f + 0.5f) / 5.0f)).GetSafeNormal();
-		const float Disp = (Perlin3D(QuantDir * 2.4f + Cell) - 0.5f) * (0.35f + Layer.Motion.Deformation * 0.4f);
-		const float TargetR = FMath::Lerp(0.32f, 0.48f, Layer.Shape.Roundness) + Disp;
-		return FMath::Clamp(1.0f - (Len / FMath::Max(TargetR, 0.1f)) * 0.85f, 0.0f, 1.0f);
+		const FVector3f LP = SP * 0.88f;
+		const FVector3f Cell(FMath::FloorToFloat(LP.X), FMath::FloorToFloat(LP.Y), FMath::FloorToFloat(LP.Z));
+		const FVector3f Local = LP - Cell;
+		const float Deform = FMath::Clamp(Layer.Motion.Deformation, 0.0f, 1.0f);
+		float MeshBest = 0.0f;
+		for (int32 Z = -1; Z <= 1; ++Z)
+		{
+			for (int32 Y = -1; Y <= 1; ++Y)
+			{
+				for (int32 X = -1; X <= 1; ++X)
+				{
+					const FVector3f Nb(static_cast<float>(X), static_cast<float>(Y), static_cast<float>(Z));
+					const FVector3f NbCell = Cell + Nb;
+					const FVector3f H3 = Hash33(NbCell);
+					const FVector3f HalfCell(FMath::FloorToFloat(NbCell.X * 0.5f), FMath::FloorToFloat(NbCell.Y * 0.5f), FMath::FloorToFloat(NbCell.Z * 0.5f));
+					const float Cluster = Hash31(HalfCell + FVector3f(Layer.Shape.Seed * 0.13f)) * 0.65f + H3.X * 0.35f;
+					const FVector3f Center = Nb + FVector3f(0.16f) + H3 * 0.68f;
+					const FVector3f Diff = Local - Center;
+					const float Len = FMath::Sqrt(FMath::Max(Diff.SizeSquared(), 1e-6f));
+					const FVector3f Dir = Diff / Len;
+					const FVector3f QDir = FVector3f(
+						FMath::FloorToFloat(Dir.X * 4.0f + 0.5f) / 4.0f + 1e-4f,
+						FMath::FloorToFloat(Dir.Y * 4.0f + 0.5f) / 4.0f + 1e-4f,
+						FMath::FloorToFloat(Dir.Z * 4.0f + 0.5f) / 4.0f + 1e-4f).GetSafeNormal();
+					const float SmoothDisp = FMath::Sin(QDir.X * 3.1f + NbCell.X * 1.7f) * FMath::Cos(QDir.Y * 2.9f + NbCell.Y * 2.3f) * 0.5f
+						+ FMath::Sin(QDir.Z * 3.5f + NbCell.Z * 1.3f) * 0.5f;
+					const float FacetDisp = SmoothDisp * (0.14f + Deform * 0.16f);
+					const float TargetR = FMath::Lerp(0.32f, 0.64f, FMath::SmoothStep(0.18f, 0.76f, Cluster)) + FacetDisp;
+					const float Val = FMath::Clamp(1.0f - (Len / FMath::Max(TargetR, 0.14f)) * 0.82f, 0.0f, 1.0f);
+					MeshBest = FMath::Max(MeshBest, Val);
+				}
+			}
+		}
+		return MeshBest;
 	}
 
 	case EJWeatherCloudGenerationMethod::CellularAutomata:
