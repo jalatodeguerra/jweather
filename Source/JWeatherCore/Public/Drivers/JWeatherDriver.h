@@ -7,6 +7,7 @@
 #include "Data/JWeatherState.h"
 #include "JWeatherDriver.generated.h"
 
+class UJWeatherPreset;
 class UJWeatherWorldSubsystem;
 
 /**
@@ -33,6 +34,12 @@ public:
 	UFUNCTION(BlueprintNativeEvent, Category = "JWeather|Driver")
 	void EvaluateGlobalWeather(FJWeatherState& OutState);
 	virtual void EvaluateGlobalWeather_Implementation(FJWeatherState& OutState);
+
+	/** Called by UJWeatherWorldSubsystem::SetWeatherPreset when this driver is active. Return true if handled. */
+	virtual bool HandleSetWeatherPreset(UJWeatherPreset* Preset, float TransitionDuration) { return false; }
+
+	/** Called by UJWeatherWorldSubsystem::SetWeatherStateImmediate when this driver is active. Return true if handled. */
+	virtual bool HandleSetWeatherStateImmediate(const FJWeatherState& NewState) { return false; }
 
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Driver")
 	UJWeatherWorldSubsystem* GetWeatherSubsystem() const;

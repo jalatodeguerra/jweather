@@ -60,4 +60,5 @@ private:
 	TWeakObjectPtr<UDirectionalLightComponent> BoundSunLight;
 	TWeakObjectPtr<UDirectionalLightComponent> BoundMoonLight;
 	FDelegateHandle DaySequenceActorSetHandle;
+	float RetryDiscoveryCooldown = 0.0f;
 };

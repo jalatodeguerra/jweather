@@ -41,6 +41,12 @@ void UJWeatherPrecipitationFXModule::InitializeModule_Implementation(UJWeatherWo
 	CurrentLightningFlash = 0.0f;
 	CurrentLightningColor = FLinearColor(0.85f, 0.92f, 1.0f, 1.0f);
 	NextStrikeTimer = -1.0f;
+	CachedNiagaraSystems.Reset();
+	FailedNiagaraPaths.Reset();
+	CachedMPCAsset = nullptr;
+	CachedMPCInstance.Reset();
+	CachedMPCPath.Reset();
+	FailedMPCPath.Reset();
 }
 
 void UJWeatherPrecipitationFXModule::DeinitializeModule_Implementation()
@@ -48,6 +54,13 @@ void UJWeatherPrecipitationFXModule::DeinitializeModule_Implementation()
 	DestroyEmitterComponent(RainComponent);
 	DestroyEmitterComponent(SnowComponent);
 	DestroyEmitterComponent(DustComponent);
+
+	CachedNiagaraSystems.Reset();
+	FailedNiagaraPaths.Reset();
+	CachedMPCAsset = nullptr;
+	CachedMPCInstance.Reset();
+	CachedMPCPath.Reset();
+	FailedMPCPath.Reset();
 
 	CurrentLightningFlash = 0.0f;
 	NextStrikeTimer = -1.0f;
@@ -66,10 +79,11 @@ void UJWeatherPrecipitationFXModule::TriggerLightningStrike(const FVector& Strik
 
 	UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get();
 	UWorld* World = Subsystem ? Subsystem->GetWorld() : nullptr;
+	const bool bIsDedicatedServer = World && (World->GetNetMode() == NM_DedicatedServer);
 
-	if (World && !LightningStrikeSystem.IsNull())
+	if (World && !bIsDedicatedServer && !LightningStrikeSystem.IsNull())
 	{
-		if (UNiagaraSystem* StrikeAsset = LightningStrikeSystem.LoadSynchronous())
+		if (UNiagaraSystem* StrikeAsset = ResolveNiagaraSystem(LightningStrikeSystem))
 		{
 			UNiagaraFunctionLibrary::SpawnSystemAtLocation(
 				World,
@@ -84,14 +98,16 @@ void UJWeatherPrecipitationFXModule::TriggerLightningStrike(const FVector& Strik
 		}
 	}
 
-	if (World)
+	if (World && !bIsDedicatedServer)
 	{
 		PushLightningToMPC(World);
 	}
 
 	if (UJWeatherWorldSubsystem* ActiveSubsystem = GetWeatherSubsystem())
 	{
-		for (const TObjectPtr<UJWeatherModule>& Module : ActiveSubsystem->GetModules())
+		TArray<TObjectPtr<UJWeatherModule>, TInlineAllocator<16>> ModulesSnapshot;
+		ModulesSnapshot.Append(ActiveSubsystem->GetModules());
+		for (const TObjectPtr<UJWeatherModule>& Module : ModulesSnapshot)
 		{
 			if (!IsValid(Module) || !Module->bEnabled)
 			{
@@ -161,65 +177,76 @@ void UJWeatherPrecipitationFXModule::ApplyWeatherState_Implementation(const FJWe
 	}
 
 	const float SafeDeltaTime = FMath::Max(DeltaTime, 0.0f);
+	const bool bIsDedicatedServer = (World->GetNetMode() == NM_DedicatedServer);
 	const FVector FocusLocation = ResolveFocusLocation();
-	const FVector EmitterLocation = FocusLocation + FVector(0.0, 0.0, static_cast<double>(EmitterHeightOffsetCm));
 
-	UTextureRenderTarget2D* OcclusionRT = nullptr;
-	if (UJWeatherOcclusionComponent* OcclusionComp = Subsystem->GetOcclusionComponent())
+	if (!bIsDedicatedServer)
 	{
-		OcclusionComp->UpdateFocusLocation(FocusLocation);
-		OcclusionRT = OcclusionComp->GetOcclusionRenderTarget();
-	}
+		const FVector EmitterLocation = FocusLocation + FVector(0.0, 0.0, static_cast<double>(EmitterHeightOffsetCm));
 
-	FVector WindVelocity = FVector::ZeroVector;
-	if (const FJWeatherWindFragment* Wind = ResolvedState.FindFragment<FJWeatherWindFragment>())
-	{
-		WindVelocity = Wind->GetWindDirectionVector() * FMath::Max(Wind->WindSpeed, 0.0f);
-	}
-
-	float RainIntensity = 0.0f;
-	float SnowIntensity = 0.0f;
-	float DustIntensity = 0.0f;
-	float SizeMultiplier = 1.0f;
-	float FallSpeedMultiplier = 1.0f;
-	UNiagaraSystem* OverrideSystem = nullptr;
-
-	if (const FJWeatherPrecipitationFragment* Precip = ResolvedState.FindFragment<FJWeatherPrecipitationFragment>())
-	{
-		RainIntensity = Precip->RainIntensity;
-		SnowIntensity = Precip->SnowIntensity;
-		DustIntensity = Precip->DustIntensity;
-		SizeMultiplier = Precip->ParticleSizeMultiplier;
-		FallSpeedMultiplier = Precip->FallSpeedMultiplier;
-		if (!Precip->NiagaraSystemOverride.IsNull())
+		UTextureRenderTarget2D* OcclusionRT = nullptr;
+		if (UJWeatherOcclusionComponent* OcclusionComp = Subsystem->GetOcclusionComponent())
 		{
-			OverrideSystem = Precip->NiagaraSystemOverride.LoadSynchronous();
+			OcclusionComp->UpdateFocusLocation(FocusLocation);
+			OcclusionRT = OcclusionComp->GetOcclusionRenderTarget();
 		}
+
+		FVector WindVelocity = FVector::ZeroVector;
+		if (const FJWeatherWindFragment* Wind = ResolvedState.FindFragment<FJWeatherWindFragment>())
+		{
+			const float GustScale = 1.0f + FMath::Max(Wind->GustStrength, 0.0f) * 0.5f;
+			WindVelocity = Wind->GetWindDirectionVector() * (FMath::Max(Wind->WindSpeed, 0.0f) * GustScale);
+		}
+
+		float RainIntensity = 0.0f;
+		float SnowIntensity = 0.0f;
+		float DustIntensity = 0.0f;
+		float SizeMultiplier = 1.0f;
+		float FallSpeedMultiplier = 1.0f;
+		TSoftObjectPtr<UNiagaraSystem> OverrideSoftSystem;
+
+		if (const FJWeatherPrecipitationFragment* Precip = ResolvedState.FindFragment<FJWeatherPrecipitationFragment>())
+		{
+			RainIntensity = Precip->RainIntensity;
+			SnowIntensity = Precip->SnowIntensity;
+			DustIntensity = Precip->DustIntensity;
+			SizeMultiplier = Precip->ParticleSizeMultiplier;
+			FallSpeedMultiplier = Precip->FallSpeedMultiplier;
+			OverrideSoftSystem = Precip->NiagaraSystemOverride;
+		}
+
+		const bool bRainActive = (RainIntensity > ActivationThreshold);
+		const bool bSnowActive = (SnowIntensity > ActivationThreshold);
+		const bool bDustActive = (DustIntensity > ActivationThreshold);
+
+		UNiagaraSystem* OverrideSystem = (bRainActive || bSnowActive || bDustActive)
+			? ResolveNiagaraSystem(OverrideSoftSystem)
+			: nullptr;
+
+		UNiagaraSystem* RainAsset = bRainActive ? ResolveNiagaraSystem(DefaultRainSystem) : nullptr;
+		UNiagaraSystem* SnowAsset = bSnowActive ? ResolveNiagaraSystem(DefaultSnowSystem) : nullptr;
+		UNiagaraSystem* DustAsset = bDustActive ? ResolveNiagaraSystem(DefaultDustSystem) : nullptr;
+
+		if (OverrideSystem)
+		{
+			if (RainIntensity >= SnowIntensity && RainIntensity >= DustIntensity && bRainActive)
+			{
+				RainAsset = OverrideSystem;
+			}
+			else if (SnowIntensity >= DustIntensity && bSnowActive)
+			{
+				SnowAsset = OverrideSystem;
+			}
+			else if (bDustActive)
+			{
+				DustAsset = OverrideSystem;
+			}
+		}
+
+		UpdateEmitterComponent(RainComponent, RainAsset, RainIntensity, EmitterLocation, WindVelocity, SizeMultiplier, FallSpeedMultiplier, OcclusionRT, World);
+		UpdateEmitterComponent(SnowComponent, SnowAsset, SnowIntensity, EmitterLocation, WindVelocity, SizeMultiplier, FallSpeedMultiplier, OcclusionRT, World);
+		UpdateEmitterComponent(DustComponent, DustAsset, DustIntensity, EmitterLocation, WindVelocity, SizeMultiplier, FallSpeedMultiplier, OcclusionRT, World);
 	}
-
-	UNiagaraSystem* RainAsset = (!DefaultRainSystem.IsNull()) ? DefaultRainSystem.LoadSynchronous() : nullptr;
-	UNiagaraSystem* SnowAsset = (!DefaultSnowSystem.IsNull()) ? DefaultSnowSystem.LoadSynchronous() : nullptr;
-	UNiagaraSystem* DustAsset = (!DefaultDustSystem.IsNull()) ? DefaultDustSystem.LoadSynchronous() : nullptr;
-
-	if (OverrideSystem)
-	{
-		if (RainIntensity >= SnowIntensity && RainIntensity >= DustIntensity && RainIntensity > ActivationThreshold)
-		{
-			RainAsset = OverrideSystem;
-		}
-		else if (SnowIntensity >= DustIntensity && SnowIntensity > ActivationThreshold)
-		{
-			SnowAsset = OverrideSystem;
-		}
-		else if (DustIntensity > ActivationThreshold)
-		{
-			DustAsset = OverrideSystem;
-		}
-	}
-
-	UpdateEmitterComponent(RainComponent, RainAsset, RainIntensity, EmitterLocation, WindVelocity, SizeMultiplier, FallSpeedMultiplier, OcclusionRT, World);
-	UpdateEmitterComponent(SnowComponent, SnowAsset, SnowIntensity, EmitterLocation, WindVelocity, SizeMultiplier, FallSpeedMultiplier, OcclusionRT, World);
-	UpdateEmitterComponent(DustComponent, DustAsset, DustIntensity, EmitterLocation, WindVelocity, SizeMultiplier, FallSpeedMultiplier, OcclusionRT, World);
 
 	// Decay lightning flash smoothly
 	if (CurrentLightningFlash > 0.0f)
@@ -244,6 +271,7 @@ void UJWeatherPrecipitationFXModule::ApplyWeatherState_Implementation(const FJWe
 			}
 			else
 			{
+				NextStrikeTimer = FMath::Min(NextStrikeTimer, MeanInterval * 1.5f);
 				NextStrikeTimer -= SafeDeltaTime;
 				if (NextStrikeTimer <= 0.0f)
 				{
@@ -272,46 +300,133 @@ void UJWeatherPrecipitationFXModule::ApplyWeatherState_Implementation(const FJWe
 		NextStrikeTimer = -1.0f;
 	}
 
-	if (CurrentLightningFlash > 0.0f)
+	if (!bIsDedicatedServer)
 	{
-		if (UJWeatherWorldSubsystem* ActiveSubsystem = GetWeatherSubsystem())
+		if (CurrentLightningFlash > 0.0f)
 		{
-			for (const TObjectPtr<UJWeatherModule>& Module : ActiveSubsystem->GetModules())
+			if (UJWeatherWorldSubsystem* ActiveSubsystem = GetWeatherSubsystem())
 			{
-				if (IsValid(Module) && Module->bEnabled)
+				TArray<TObjectPtr<UJWeatherModule>, TInlineAllocator<16>> ModulesSnapshot;
+				ModulesSnapshot.Append(ActiveSubsystem->GetModules());
+				for (const TObjectPtr<UJWeatherModule>& Module : ModulesSnapshot)
 				{
-					if (UJWeatherSkyAtmosphereModule* SkyModule = Cast<UJWeatherSkyAtmosphereModule>(Module.Get()))
+					if (IsValid(Module) && Module->bEnabled)
 					{
-						SkyModule->SetLightningFlashBoost(CurrentLightningFlash);
+						if (UJWeatherSkyAtmosphereModule* SkyModule = Cast<UJWeatherSkyAtmosphereModule>(Module.Get()))
+						{
+							SkyModule->SetLightningFlashBoost(CurrentLightningFlash);
+						}
 					}
 				}
 			}
 		}
-	}
 
-	PushLightningToMPC(World);
+		PushLightningToMPC(World);
+	}
 }
 
-UMaterialParameterCollection* UJWeatherPrecipitationFXModule::ResolveTargetMPC() const
+UNiagaraSystem* UJWeatherPrecipitationFXModule::ResolveNiagaraSystem(const TSoftObjectPtr<UNiagaraSystem>& SoftSystem)
 {
-	if (!OverrideMPC.IsNull())
+	if (SoftSystem.IsNull())
 	{
-		if (UMaterialParameterCollection* LoadedOverride = OverrideMPC.LoadSynchronous())
+		return nullptr;
+	}
+
+	if (UNiagaraSystem* AlreadyLoaded = SoftSystem.Get())
+	{
+		return AlreadyLoaded;
+	}
+
+	const FName PathKey(*SoftSystem.ToSoftObjectPath().ToString());
+	if (PathKey.IsNone())
+	{
+		return nullptr;
+	}
+
+	if (const TObjectPtr<UNiagaraSystem>* Cached = CachedNiagaraSystems.Find(PathKey))
+	{
+		if (IsValid(*Cached))
 		{
-			return LoadedOverride;
+			return Cached->Get();
 		}
+		CachedNiagaraSystems.Remove(PathKey);
 	}
 
-	const UJWeatherSettings* Settings = GetDefault<UJWeatherSettings>();
-	if (Settings && !Settings->WeatherMPC.IsNull())
+	if (FailedNiagaraPaths.Contains(PathKey))
 	{
-		return Settings->WeatherMPC.LoadSynchronous();
+		return nullptr;
 	}
 
+	if (UNiagaraSystem* Loaded = SoftSystem.LoadSynchronous())
+	{
+		CachedNiagaraSystems.Add(PathKey, Loaded);
+		return Loaded;
+	}
+
+	FailedNiagaraPaths.Add(PathKey);
 	return nullptr;
 }
 
-void UJWeatherPrecipitationFXModule::PushLightningToMPC(const UWorld* World) const
+UMaterialParameterCollection* UJWeatherPrecipitationFXModule::ResolveTargetMPC()
+{
+	FSoftObjectPath DesiredPath;
+	if (!OverrideMPC.IsNull())
+	{
+		DesiredPath = OverrideMPC.ToSoftObjectPath();
+	}
+	else if (const UJWeatherSettings* Settings = GetDefault<UJWeatherSettings>())
+	{
+		if (!Settings->WeatherMPC.IsNull())
+		{
+			DesiredPath = Settings->WeatherMPC.ToSoftObjectPath();
+		}
+	}
+
+	if (!DesiredPath.IsValid())
+	{
+		CachedMPCAsset = nullptr;
+		CachedMPCInstance.Reset();
+		CachedMPCPath.Reset();
+		return nullptr;
+	}
+
+	if (IsValid(CachedMPCAsset) && CachedMPCPath == DesiredPath)
+	{
+		return CachedMPCAsset;
+	}
+
+	if (FailedMPCPath == DesiredPath)
+	{
+		return nullptr;
+	}
+
+	UMaterialParameterCollection* Loaded = nullptr;
+	if (!OverrideMPC.IsNull() && OverrideMPC.ToSoftObjectPath() == DesiredPath)
+	{
+		Loaded = OverrideMPC.LoadSynchronous();
+	}
+	else if (const UJWeatherSettings* Settings = GetDefault<UJWeatherSettings>())
+	{
+		Loaded = Settings->WeatherMPC.LoadSynchronous();
+	}
+
+	if (Loaded)
+	{
+		CachedMPCAsset = Loaded;
+		CachedMPCPath = DesiredPath;
+		FailedMPCPath.Reset();
+		CachedMPCInstance.Reset();
+		return Loaded;
+	}
+
+	FailedMPCPath = DesiredPath;
+	CachedMPCAsset = nullptr;
+	CachedMPCInstance.Reset();
+	CachedMPCPath.Reset();
+	return nullptr;
+}
+
+void UJWeatherPrecipitationFXModule::PushLightningToMPC(const UWorld* World)
 {
 	if (!World)
 	{
@@ -324,7 +439,13 @@ void UJWeatherPrecipitationFXModule::PushLightningToMPC(const UWorld* World) con
 		return;
 	}
 
-	UMaterialParameterCollectionInstance* MPCInstance = World->GetParameterCollectionInstance(MPC);
+	UMaterialParameterCollectionInstance* MPCInstance = CachedMPCInstance.Get();
+	if (!IsValid(MPCInstance) || MPCInstance->GetWorld() != World)
+	{
+		MPCInstance = World->GetParameterCollectionInstance(MPC);
+		CachedMPCInstance = MPCInstance;
+	}
+
 	if (!MPCInstance)
 	{
 		return;
@@ -368,7 +489,7 @@ void UJWeatherPrecipitationFXModule::UpdateEmitterComponent(
 			FRotator::ZeroRotator,
 			FVector::OneVector,
 			/*bAutoDestroy=*/false,
-			/*bAutoActivate=*/true,
+			/*bAutoActivate=*/false,
 			ENCPoolMethod::None,
 			/*bPreCullCheck=*/false);
 	}
@@ -379,12 +500,6 @@ void UJWeatherPrecipitationFXModule::UpdateEmitterComponent(
 	}
 
 	ComponentPtr->SetWorldLocation(EmitterLocation);
-	ComponentPtr->SetVisibility(true, true);
-	if (!ComponentPtr->IsActive())
-	{
-		ComponentPtr->Activate(true);
-	}
-
 	ComponentPtr->SetVariableFloat(TEXT("Intensity"), Intensity);
 	ComponentPtr->SetVariableFloat(TEXT("ParticleSizeMultiplier"), SizeMultiplier);
 	ComponentPtr->SetVariableFloat(TEXT("FallSpeedMultiplier"), FallSpeedMultiplier);
@@ -393,6 +508,12 @@ void UJWeatherPrecipitationFXModule::UpdateEmitterComponent(
 	if (OcclusionRT)
 	{
 		ComponentPtr->SetVariableTextureRenderTarget(TEXT("OcclusionRT"), OcclusionRT);
+	}
+
+	ComponentPtr->SetVisibility(true, true);
+	if (!ComponentPtr->IsActive())
+	{
+		ComponentPtr->Activate(true);
 	}
 }
 

@@ -88,6 +88,24 @@ void FJWeatherPrecipitationFragment::BlendWith(const FJWeatherFragment& Other, f
 
 	if (ClampedAlpha >= 0.5f)
 	{
+		PrecipitationTypeTag = Target.PrecipitationTypeTag;
+		NiagaraSystemOverride = Target.NiagaraSystemOverride;
+	}
+}
+
+void FJWeatherPrecipitationFragment::OverlayWith(const FJWeatherFragment& Other, float Weight)
+{
+	const float ClampedWeight = FMath::Clamp(Weight, 0.0f, 1.0f);
+	const FJWeatherPrecipitationFragment& Target = static_cast<const FJWeatherPrecipitationFragment&>(Other);
+
+	RainIntensity = FMath::Lerp(RainIntensity, Target.RainIntensity, ClampedWeight);
+	SnowIntensity = FMath::Lerp(SnowIntensity, Target.SnowIntensity, ClampedWeight);
+	DustIntensity = FMath::Lerp(DustIntensity, Target.DustIntensity, ClampedWeight);
+	ParticleSizeMultiplier = FMath::Lerp(ParticleSizeMultiplier, Target.ParticleSizeMultiplier, ClampedWeight);
+	FallSpeedMultiplier = FMath::Lerp(FallSpeedMultiplier, Target.FallSpeedMultiplier, ClampedWeight);
+
+	if (ClampedWeight >= 0.5f)
+	{
 		if (Target.PrecipitationTypeTag.IsValid())
 		{
 			PrecipitationTypeTag = Target.PrecipitationTypeTag;
@@ -116,6 +134,10 @@ void FJWeatherWindFragment::BlendWith(const FJWeatherFragment& Other, float Alph
 	if (BlendedAngle < 0.0f)
 	{
 		BlendedAngle += 360.0f;
+	}
+	if (BlendedAngle >= 360.0f)
+	{
+		BlendedAngle = 0.0f;
 	}
 	WindDirectionDegrees = BlendedAngle;
 
@@ -152,6 +174,24 @@ void FJWeatherAudioFragment::BlendWith(const FJWeatherFragment& Other, float Alp
 	MaxThunderDelaySeconds = FMath::Lerp(MaxThunderDelaySeconds, Target.MaxThunderDelaySeconds, ClampedAlpha);
 
 	if (ClampedAlpha >= 0.5f)
+	{
+		RainLoopSound = Target.RainLoopSound;
+		WindLoopSound = Target.WindLoopSound;
+		ThunderSound = Target.ThunderSound;
+	}
+}
+
+void FJWeatherAudioFragment::OverlayWith(const FJWeatherFragment& Other, float Weight)
+{
+	const float ClampedWeight = FMath::Clamp(Weight, 0.0f, 1.0f);
+	const FJWeatherAudioFragment& Target = static_cast<const FJWeatherAudioFragment&>(Other);
+
+	AmbientVolumeMultiplier = FMath::Lerp(AmbientVolumeMultiplier, Target.AmbientVolumeMultiplier, ClampedWeight);
+	IndoorLowPassCutoffHz = FMath::Lerp(IndoorLowPassCutoffHz, Target.IndoorLowPassCutoffHz, ClampedWeight);
+	MinThunderDelaySeconds = FMath::Lerp(MinThunderDelaySeconds, Target.MinThunderDelaySeconds, ClampedWeight);
+	MaxThunderDelaySeconds = FMath::Lerp(MaxThunderDelaySeconds, Target.MaxThunderDelaySeconds, ClampedWeight);
+
+	if (ClampedWeight >= 0.5f)
 	{
 		if (!Target.RainLoopSound.IsNull())
 		{
@@ -210,7 +250,37 @@ void FJWeatherStylizedFragment::BlendWith(const FJWeatherFragment& Other, float 
 	SkyboxExposure = FMath::Lerp(SkyboxExposure, Target.SkyboxExposure, ClampedAlpha);
 	SkyboxRotationDegrees = FMath::Lerp(SkyboxRotationDegrees, Target.SkyboxRotationDegrees, ClampedAlpha);
 
-	if (ClampedAlpha >= 0.5f && !Target.OptionalSkyboxTexture.IsNull())
+	if (ClampedAlpha >= 0.5f)
+	{
+		OptionalSkyboxTexture = Target.OptionalSkyboxTexture;
+	}
+}
+
+void FJWeatherStylizedFragment::OverlayWith(const FJWeatherFragment& Other, float Weight)
+{
+	const float ClampedWeight = FMath::Clamp(Weight, 0.0f, 1.0f);
+	const FJWeatherStylizedFragment& Target = static_cast<const FJWeatherStylizedFragment&>(Other);
+
+	StylizedBlend = FMath::Lerp(StylizedBlend, Target.StylizedBlend, ClampedWeight);
+	ZenithColor = FMath::Lerp(ZenithColor, Target.ZenithColor, ClampedWeight);
+	HorizonColor = FMath::Lerp(HorizonColor, Target.HorizonColor, ClampedWeight);
+	NadirColor = FMath::Lerp(NadirColor, Target.NadirColor, ClampedWeight);
+	HorizonExponent = FMath::Lerp(HorizonExponent, Target.HorizonExponent, ClampedWeight);
+	SunDiscSize = FMath::Lerp(SunDiscSize, Target.SunDiscSize, ClampedWeight);
+	SunDiscSharpness = FMath::Lerp(SunDiscSharpness, Target.SunDiscSharpness, ClampedWeight);
+	SunDiscColor = FMath::Lerp(SunDiscColor, Target.SunDiscColor, ClampedWeight);
+	CelShadingBands = FMath::Lerp(CelShadingBands, Target.CelShadingBands, ClampedWeight);
+	CloudLitColor = FMath::Lerp(CloudLitColor, Target.CloudLitColor, ClampedWeight);
+	CloudShadowColor = FMath::Lerp(CloudShadowColor, Target.CloudShadowColor, ClampedWeight);
+	CloudEdgeCrispness = FMath::Lerp(CloudEdgeCrispness, Target.CloudEdgeCrispness, ClampedWeight);
+	RimLightStrength = FMath::Lerp(RimLightStrength, Target.RimLightStrength, ClampedWeight);
+	StarfieldIntensity = FMath::Lerp(StarfieldIntensity, Target.StarfieldIntensity, ClampedWeight);
+	MilkyWayIntensity = FMath::Lerp(MilkyWayIntensity, Target.MilkyWayIntensity, ClampedWeight);
+	SkyboxBlend = FMath::Lerp(SkyboxBlend, Target.SkyboxBlend, ClampedWeight);
+	SkyboxExposure = FMath::Lerp(SkyboxExposure, Target.SkyboxExposure, ClampedWeight);
+	SkyboxRotationDegrees = FMath::Lerp(SkyboxRotationDegrees, Target.SkyboxRotationDegrees, ClampedWeight);
+
+	if (ClampedWeight >= 0.5f && !Target.OptionalSkyboxTexture.IsNull())
 	{
 		OptionalSkyboxTexture = Target.OptionalSkyboxTexture;
 	}

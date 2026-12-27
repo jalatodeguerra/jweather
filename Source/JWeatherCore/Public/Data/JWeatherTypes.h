@@ -23,6 +23,15 @@ enum class EJWeatherCloudType : uint8
 	StratusOvercast
 };
 
+UENUM(BlueprintType)
+enum class EJWeatherShelterChannel : uint8
+{
+	Any,
+	Precipitation,
+	Wetness,
+	Audio
+};
+
 USTRUCT(BlueprintType)
 struct JWEATHERCORE_API FJWeatherSurfaceSimState
 {

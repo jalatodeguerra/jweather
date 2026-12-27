@@ -29,7 +29,8 @@ namespace JWeatherV1TestHelpers
 		float SnowIntensity,
 		float TemperatureCelsius)
 	{
-		UJWeatherPreset* Preset = NewObject<UJWeatherPreset>(GetTransientPackage(), FName(Name));
+		(void)Name;
+		UJWeatherPreset* Preset = NewObject<UJWeatherPreset>(GetTransientPackage());
 		if (!Preset)
 		{
 			return nullptr;
@@ -431,6 +432,7 @@ bool FJWeatherSeasonalWeightBiasTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("WinterEval.Temperature"), WinterSurf->TemperatureCelsius, 8.0f, 1e-3f);
 		}
 
+		Driver->DeinitializeDriver();
 		TestWorld->DestroyWorld(false);
 		TestWorld->RemoveFromRoot();
 	}
@@ -552,17 +554,30 @@ bool FJWeatherForecastLookaheadAccuracyTest::RunTest(const FString& Parameters)
 			Forecast1[i].EstimatedTransitionDurationSeconds, Forecast2[i].EstimatedTransitionDurationSeconds, Tol);
 	}
 
-	// Tick driver forward and verify actual visited preset sequence matches Forecast1 identically
+	// Tick driver forward and verify actual visited preset sequence and timestamps match Forecast1
 	TArray<UJWeatherPreset*> ActualVisited;
+	TArray<float> ActualStartTimes;
+	TArray<float> ActualCompletionTimes;
 	UJWeatherPreset* LastObserved = Driver->GetCurrentPreset();
+	UJWeatherPreset* LastTargetObserved = Driver->GetTargetPreset();
 	bool bVerifiedMidTransitionForecast = false;
+	constexpr float TickStep = 0.25f;
+	float SimulatedTimeSeconds = 0.0f;
 
 	for (int32 Step = 0; Step < 200 && ActualVisited.Num() < 3; ++Step)
 	{
-		Driver->TickDriver(0.25f);
+		Driver->TickDriver(TickStep);
+		SimulatedTimeSeconds += TickStep;
+
+		UJWeatherPreset* CurrentTarget = Driver->GetTargetPreset();
+		if (CurrentTarget != LastTargetObserved && IsValid(CurrentTarget))
+		{
+			ActualStartTimes.Add(SimulatedTimeSeconds);
+		}
+		LastTargetObserved = CurrentTarget;
 
 		// Once inside the first transition, verify mid-transition forecast accuracy too
-		if (!bVerifiedMidTransitionForecast && IsValid(Driver->GetTargetPreset()))
+		if (!bVerifiedMidTransitionForecast && IsValid(CurrentTarget))
 		{
 			bVerifiedMidTransitionForecast = true;
 			const TArray<FJWeatherForecastEntry> MidForecastA = Driver->GetWeatherForecast(3);
@@ -583,12 +598,14 @@ bool FJWeatherForecastLookaheadAccuracyTest::RunTest(const FString& Parameters)
 		if (Current != LastObserved && IsValid(Current))
 		{
 			ActualVisited.Add(Current);
+			ActualCompletionTimes.Add(SimulatedTimeSeconds);
 			LastObserved = Current;
 		}
 	}
 
 	TestTrue(TEXT("MidTransitionForecastChecked"), bVerifiedMidTransitionForecast);
 	TestEqual(TEXT("ActualVisited.Count"), ActualVisited.Num(), 3);
+	TestEqual(TEXT("ActualStartTimes.Count"), ActualStartTimes.Num(), 3);
 	if (ActualVisited.Num() == 3)
 	{
 		for (int32 i = 0; i < 3; ++i)
@@ -596,6 +613,24 @@ bool FJWeatherForecastLookaheadAccuracyTest::RunTest(const FString& Parameters)
 			TestTrue(
 				FString::Printf(TEXT("ForecastMatchesActual[%d]"), i),
 				ActualVisited[i] == Forecast1[i].Preset.Get());
+			if (ActualStartTimes.IsValidIndex(i))
+			{
+				TestEqual(
+					FString::Printf(TEXT("ForecastStartOffsetMatchesActual[%d]"), i),
+					ActualStartTimes[i],
+					Forecast1[i].EstimatedStartOffsetSeconds,
+					TickStep + Tol);
+			}
+			if (ActualCompletionTimes.IsValidIndex(i))
+			{
+				const float ExpectedCompletion =
+					Forecast1[i].EstimatedStartOffsetSeconds + Forecast1[i].EstimatedTransitionDurationSeconds;
+				TestEqual(
+					FString::Printf(TEXT("ForecastCompletionTimeMatchesActual[%d]"), i),
+					ActualCompletionTimes[i],
+					ExpectedCompletion,
+					TickStep + Tol);
+			}
 		}
 	}
 

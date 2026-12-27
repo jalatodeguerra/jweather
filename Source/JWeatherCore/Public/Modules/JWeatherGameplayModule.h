@@ -9,6 +9,8 @@
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FJWeatherOnGameplayLightningStrike, FVector, StrikeLocation, float, DistanceCm, float, FlashIntensity);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FJWeatherOnWeatherThresholdCrossed, FName, ConditionName, bool, bIsActive);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FJWeatherOnGameplayLightningStrikeNative, const FVector&, float, float);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FJWeatherOnWeatherThresholdCrossedNative, FName, bool);
 
 /**
  * Gameplay output module providing location-based weather queries, gameplay tag exposure,
@@ -45,6 +47,12 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "JWeather|Gameplay")
 	FJWeatherOnWeatherThresholdCrossed OnWeatherThresholdCrossed;
+
+	/** Native C++ mirror of OnLightningStrike for non-dynamic listeners. */
+	FJWeatherOnGameplayLightningStrikeNative OnLightningStrikeNative;
+
+	/** Native C++ mirror of OnWeatherThresholdCrossed for non-dynamic listeners. */
+	FJWeatherOnWeatherThresholdCrossedNative OnWeatherThresholdCrossedNative;
 
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Gameplay")
 	void NotifyLightningStrike(const FVector& StrikeLocation, float DistanceCm, float FlashIntensity);

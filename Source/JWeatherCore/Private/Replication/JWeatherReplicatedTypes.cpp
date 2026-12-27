@@ -35,19 +35,10 @@ FJWeatherStormCell FJWeatherReplicatedStormCellItem::ToStormCell() const
 	return Cell;
 }
 
-void FJWeatherReplicatedStormCellItem::PreReplicatedRemove(const FJWeatherStormCellArray& InArraySerializer)
+void FJWeatherStormCellArray::PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters& Parameters)
 {
-	InArraySerializer.NotifyOwnerChanged();
-}
-
-void FJWeatherReplicatedStormCellItem::PostReplicatedAdd(const FJWeatherStormCellArray& InArraySerializer)
-{
-	InArraySerializer.NotifyOwnerChanged();
-}
-
-void FJWeatherReplicatedStormCellItem::PostReplicatedChange(const FJWeatherStormCellArray& InArraySerializer)
-{
-	InArraySerializer.NotifyOwnerChanged();
+	(void)Parameters;
+	NotifyOwnerChanged();
 }
 
 void FJWeatherStormCellArray::AddOrUpdateCell(const FJWeatherStormCell& Cell)

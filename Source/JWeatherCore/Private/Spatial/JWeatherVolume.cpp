@@ -26,6 +26,12 @@ void AJWeatherVolume::PostRegisterAllComponents()
 	}
 }
 
+void AJWeatherVolume::PostUnregisterAllComponents()
+{
+	UnregisterFromWeatherSubsystem();
+	Super::PostUnregisterAllComponents();
+}
+
 void AJWeatherVolume::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	UnregisterFromWeatherSubsystem();

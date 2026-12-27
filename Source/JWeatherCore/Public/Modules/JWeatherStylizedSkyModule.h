@@ -41,7 +41,7 @@ public:
 	float SkyDomeScale = 9500.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float ActivationThreshold = 0.02f;
+	float ActivationThreshold = 0.5f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Stylized")
 	bool bAllowHybridVolumetricClouds = true;
@@ -71,6 +71,8 @@ private:
 	TWeakObjectPtr<UMaterialInterface> OriginalStylizedSkyMaterial;
 
 	FSoftObjectPath CachedSkyboxTexturePath;
+	FSoftObjectPath FailedSkyDomeMeshPath;
+	FSoftObjectPath FailedSkyMaterialPath;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> CachedSkyboxTexture;

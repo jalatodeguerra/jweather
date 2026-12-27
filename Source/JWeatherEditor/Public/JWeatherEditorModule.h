@@ -44,6 +44,7 @@ private:
 	FJWeatherViewportOverlay ViewportOverlay;
 	FTSTicker::FDelegateHandle DebugHUDTickerHandle;
 	FDelegateHandle ToolMenusStartupHandle;
+	TWeakPtr<SDockTab> PreviewTabWeak;
 	bool bDebugHUDEnabled = false;
 	bool bTabSpawnerRegistered = false;
 };

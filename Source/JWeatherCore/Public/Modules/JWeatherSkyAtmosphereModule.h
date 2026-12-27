@@ -129,6 +129,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Sky")
 	void SetLightningFlashBoost(float FlashBoost);
 
+	/** Called by UJWeatherStylizedSkyModule so volumetric cloud visibility has a single authoritative owner. */
+	void SetStylizedCloudHideRequested(bool bShouldHide);
+
+	/** Returns true if this module is currently driving the specified sky rig actor. */
+	bool IsDrivingSkyRig(const AJWeatherDefaultSkyRig* SkyRig) const;
+
 	// UJWeatherModule interface
 	virtual void InitializeModule_Implementation(UJWeatherWorldSubsystem* InSubsystem) override;
 	virtual void DeinitializeModule_Implementation() override;
@@ -137,8 +143,10 @@ public:
 private:
 	UMaterialParameterCollectionInstance* ResolveMPCInstance(UWorld* World);
 	void ResetBindings();
+	void RestoreBoundComponentBaselines();
 	void RestoreCloudMaterial();
 	void RestoreSkyBackdropMaterial();
+	void ApplyEffectiveCloudVisibility();
 	void UpdateSkyBackdropTexture(const FJWeatherStylizedFragment* StylizedFrag);
 
 	TWeakObjectPtr<AJWeatherDefaultSkyRig> BoundSkyRig;
@@ -168,6 +176,7 @@ private:
 	TObjectPtr<UTexture2D> CachedSkyBackdropTexture;
 
 	TWeakObjectPtr<UMaterialParameterCollection> CachedMPCAsset;
+	FSoftObjectPath FailedMPCPath;
 	TWeakObjectPtr<UMaterialParameterCollectionInstance> CachedMPCInstance;
 
 	FLinearColor CachedBaseRayleighScattering = FLinearColor(0.175287f, 0.409607f, 1.0f, 1.0f);
@@ -175,10 +184,16 @@ private:
 	float CachedBaseSunIntensity = 10.0f;
 	float CachedBaseMoonIntensity = 2.2f;
 	float CachedBaseSkyLightIntensity = 1.0f;
+	FLinearColor CachedBaseSkyLightColor = FLinearColor::White;
+	bool bSavedOriginalCloudVisibility = true;
+	bool bHasSavedOriginalCloudVisibility = false;
+	bool bSavedOriginalBackdropVisibility = true;
+	bool bHasSavedOriginalBackdropVisibility = false;
 
 	float PendingLightningFlashBoost = 0.0f;
-	float AccumulatedCloudWindDrift = 0.0f;
 	float RetryDiscoveryCooldown = 0.0f;
 	bool bPendingRetryDiscovery = false;
+	bool bPrevDriveVolumetricCloudMID = true;
 	bool bCloudHiddenByOpacity = false;
+	bool bCloudHiddenByStylized = false;
 };

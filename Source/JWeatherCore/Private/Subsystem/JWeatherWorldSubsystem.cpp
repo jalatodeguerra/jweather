@@ -2,11 +2,14 @@
 
 #include "Subsystem/JWeatherWorldSubsystem.h"
 
+#include "Algo/Sort.h"
 #include "Algo/StableSort.h"
 #include "Curves/CurveFloat.h"
+#include "Data/JWeatherFragment.h"
 #include "Data/JWeatherPreset.h"
 #include "Drivers/JWeatherDriver.h"
 #include "Engine/World.h"
+#include "GameFramework/GameStateBase.h"
 #include "JWeatherLog.h"
 #include "Modules/JWeatherModule.h"
 #include "Occlusion/JWeatherOcclusionComponent.h"
@@ -32,6 +35,7 @@ void UJWeatherWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	NextStormCellId = 1;
 	CurrentSeed = 1337;
 	WeatherTimeSeconds = 0.0f;
+	AccumulatedCloudWindDrift = 0.0f;
 	TransitionElapsed = 0.0f;
 	ActiveTransitionDuration = 0.0f;
 	SurfaceSyncAccumulator = 0.0f;
@@ -39,6 +43,14 @@ void UJWeatherWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bIsTransitioning = false;
 	bSimulateSurfaceAccumulation = true;
 	bAutoSpawnReplicationActor = true;
+	LastReplicatedFromPresetPath.Reset();
+	LastReplicatedTargetPresetPath.Reset();
+	LastReplicatedTransitionStartTime = -1.0f;
+	LastReplicatedTransitionDuration = -1.0f;
+	LastReplicatedRandomSeed = 0;
+	bHasAppliedReplicatedGlobalState = false;
+	bPendingGameStateClockResync = false;
+	bDriverNotifiedTransition = false;
 
 	const UJWeatherSettings* Settings = GetDefault<UJWeatherSettings>();
 	if (!Settings)
@@ -51,12 +63,6 @@ void UJWeatherWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bAutoSpawnReplicationActor = Settings->bAutoSpawnReplicationActor;
 	SurfaceSyncIntervalSeconds = FMath::Max(0.1f, Settings->SurfaceSyncIntervalSeconds);
 
-	if (Settings->DefaultDriverClass && !Settings->DefaultDriverClass->HasAnyClassFlags(CLASS_Abstract))
-	{
-		UJWeatherDriver* DriverInstance = NewObject<UJWeatherDriver>(this, Settings->DefaultDriverClass);
-		SetActiveDriver(DriverInstance);
-	}
-
 	for (const TSubclassOf<UJWeatherModule>& ModuleClass : Settings->DefaultModuleClasses)
 	{
 		if (ModuleClass && !ModuleClass->HasAnyClassFlags(CLASS_Abstract))
@@ -66,7 +72,12 @@ void UJWeatherWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		}
 	}
 
-	if (!Settings->DefaultWeatherPreset.IsNull())
+	// Load DefaultWeatherPreset before instantiating DefaultDriverClass so drivers (e.g., ManualDriver)
+	// initialize from the configured starting preset instead of overwriting it with an empty state.
+	const UWorld* World = GetWorld();
+	const bool bIsNetworkClient = (World != nullptr && World->GetNetMode() == NM_Client);
+
+	if (!bIsNetworkClient && !Settings->DefaultWeatherPreset.IsNull())
 	{
 		if (UJWeatherPreset* LoadedPreset = Settings->DefaultWeatherPreset.LoadSynchronous())
 		{
@@ -77,6 +88,12 @@ void UJWeatherWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 			UE_LOG(LogJWeather, Warning, TEXT("UJWeatherWorldSubsystem::Initialize failed to load DefaultWeatherPreset: %s"),
 				*Settings->DefaultWeatherPreset.ToString());
 		}
+	}
+
+	if (!bIsNetworkClient && Settings->DefaultDriverClass && !Settings->DefaultDriverClass->HasAnyClassFlags(CLASS_Abstract))
+	{
+		UJWeatherDriver* DriverInstance = NewObject<UJWeatherDriver>(this, Settings->DefaultDriverClass);
+		SetActiveDriver(DriverInstance);
 	}
 }
 
@@ -95,6 +112,19 @@ void UJWeatherWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UJWeatherWorldSubsystem::Deinitialize()
 {
+	if (UWorld* World = GetWorld())
+	{
+		if (GameStateSetHandle.IsValid())
+		{
+			World->GameStateSetEvent.Remove(GameStateSetHandle);
+			GameStateSetHandle.Reset();
+		}
+	}
+	else
+	{
+		GameStateSetHandle.Reset();
+	}
+
 	if (AJWeatherReplicationActor* RepActor = ReplicationActor.Get())
 	{
 		UnregisterReplicationActor(RepActor);
@@ -103,6 +133,7 @@ void UJWeatherWorldSubsystem::Deinitialize()
 	{
 		ReplicationActor.Reset();
 		ReplicatedGlobalStateHandle.Reset();
+		ReplicatedSurfaceStateHandle.Reset();
 		ReplicatedStormCellsHandle.Reset();
 	}
 
@@ -130,8 +161,17 @@ void UJWeatherWorldSubsystem::Deinitialize()
 	TimeProvider.Reset();
 	CurrentPreset = nullptr;
 	ActiveTransitionCurve = nullptr;
+	LastReplicatedFromPresetPath.Reset();
+	LastReplicatedTargetPresetPath.Reset();
+	LastReplicatedTransitionStartTime = -1.0f;
+	LastReplicatedTransitionDuration = -1.0f;
+	LastReplicatedRandomSeed = 0;
+	bHasAppliedReplicatedGlobalState = false;
+	bPendingGameStateClockResync = false;
+	bDriverNotifiedTransition = false;
 	NextStormCellId = 1;
 	WeatherTimeSeconds = 0.0f;
+	AccumulatedCloudWindDrift = 0.0f;
 	TransitionElapsed = 0.0f;
 	ActiveTransitionDuration = 0.0f;
 	SurfaceSyncAccumulator = 0.0f;
@@ -139,6 +179,7 @@ void UJWeatherWorldSubsystem::Deinitialize()
 
 	OnWeatherPresetChanged.Clear();
 	OnWeatherStateUpdated.Clear();
+	OnWeatherStateUpdatedNative.Clear();
 
 	Super::Deinitialize();
 }
@@ -180,11 +221,17 @@ void UJWeatherWorldSubsystem::Tick(float DeltaTime)
 
 	Super::Tick(DeltaTime);
 
-	const float SafeDeltaTime = FMath::Max(DeltaTime, 0.0f);
+	const float SafeDeltaTime = FMath::IsFinite(DeltaTime) ? FMath::Max(DeltaTime, 0.0f) : 0.0f;
 	WeatherTimeSeconds += SafeDeltaTime;
 
-	if (ActiveDriver)
+	const AJWeatherReplicationActor* RepActorConst = ReplicationActor.Get();
+	const bool bDrivenByReplicatedServer = (RepActorConst != nullptr && !RepActorConst->HasAuthority());
+
+	if (ActiveDriver && !bDrivenByReplicatedServer)
 	{
+#if WITH_EDITOR
+		FEditorScriptExecutionGuard ScriptGuard;
+#endif
 		ActiveDriver->TickDriver(SafeDeltaTime);
 		ActiveDriver->EvaluateGlobalWeather(CurrentGlobalWeather);
 	}
@@ -208,6 +255,11 @@ void UJWeatherWorldSubsystem::Tick(float DeltaTime)
 			TransitionElapsed = 0.0f;
 			ActiveTransitionDuration = 0.0f;
 		}
+	}
+
+	if (const FJWeatherCloudFragment* CloudFrag = CurrentGlobalWeather.FindFragment<FJWeatherCloudFragment>())
+	{
+		AccumulatedCloudWindDrift += FMath::Max(0.0f, CloudFrag->WindDriftSpeed) * SafeDeltaTime;
 	}
 
 	float SunElevation = 45.0f;
@@ -237,21 +289,74 @@ void UJWeatherWorldSubsystem::Tick(float DeltaTime)
 		}
 	}
 
-	TArray<TObjectPtr<UJWeatherModule>> ModulesSnapshot = Modules;
+	TArray<TObjectPtr<UJWeatherModule>, TInlineAllocator<16>> ModulesSnapshot(Modules);
 	for (const TObjectPtr<UJWeatherModule>& Module : ModulesSnapshot)
 	{
 		if (IsValid(Module) && Module->bEnabled)
 		{
+#if WITH_EDITOR
+			FEditorScriptExecutionGuard ScriptGuard;
+#endif
 			Module->ApplyWeatherState(CurrentGlobalWeather, SafeDeltaTime);
 		}
 	}
 
 	OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+	OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 }
 
 TStatId UJWeatherWorldSubsystem::GetStatId() const
 {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UJWeatherWorldSubsystem, STATGROUP_Tickables);
+}
+
+void UJWeatherWorldSubsystem::NotifyDriverPresetTransition(
+	UJWeatherPreset* FromPreset,
+	UJWeatherPreset* TargetPreset,
+	float TransitionDuration,
+	const FJWeatherState& DriverState,
+	bool bUpdateSeed,
+	int32 NewSeed)
+{
+	if (!IsValid(TargetPreset))
+	{
+		return;
+	}
+
+	bDriverNotifiedTransition = true;
+	CurrentPreset = TargetPreset;
+	if (bUpdateSeed)
+	{
+		CurrentSeed = NewSeed;
+	}
+
+	const float SafeDuration = FMath::Max(0.0f, TransitionDuration);
+	if (SafeDuration <= 0.0f)
+	{
+		bIsTransitioning = false;
+		TransitionElapsed = 0.0f;
+		ActiveTransitionDuration = 0.0f;
+		ActiveTransitionCurve = nullptr;
+		CurrentGlobalWeather = DriverState;
+		CurrentGlobalWeather.SurfaceSimState = SurfaceSimulator.GetState();
+		TransitionFromState = CurrentGlobalWeather;
+		TransitionTargetState = CurrentGlobalWeather;
+	}
+
+	if (AJWeatherReplicationActor* RepActor = ReplicationActor.Get())
+	{
+		if (RepActor->HasAuthority())
+		{
+			RepActor->ServerSetWeatherTransition(FromPreset, TargetPreset, SafeDuration, CurrentSeed);
+		}
+	}
+
+	OnWeatherPresetChanged.Broadcast(CurrentPreset);
+	if (SafeDuration <= 0.0f)
+	{
+		OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+		OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
+	}
 }
 
 void UJWeatherWorldSubsystem::SetWeatherPreset(UJWeatherPreset* Preset, float TransitionDuration)
@@ -263,9 +368,29 @@ void UJWeatherWorldSubsystem::SetWeatherPreset(UJWeatherPreset* Preset, float Tr
 	}
 
 	const float EffectiveDuration = (TransitionDuration < 0.0f) ? Preset->DefaultTransitionDuration : TransitionDuration;
-	const FJWeatherState TargetState = Preset->BuildWeatherState();
 
-	UJWeatherPreset* PreviousPreset = CurrentPreset;
+	// If an active driver handles preset changes, delegate to it so its internal state stays authoritative.
+	if (ActiveDriver)
+	{
+		const bool bWasTransitioning = bIsTransitioning;
+		UJWeatherPreset* PreviousPreset = bWasTransitioning ? nullptr : CurrentPreset.Get();
+		bDriverNotifiedTransition = false;
+		if (ActiveDriver->HandleSetWeatherPreset(Preset, EffectiveDuration))
+		{
+			if (!bDriverNotifiedTransition)
+			{
+				FJWeatherState EvaluatedState = CurrentGlobalWeather;
+				ActiveDriver->EvaluateGlobalWeather(EvaluatedState);
+				NotifyDriverPresetTransition(PreviousPreset, Preset, FMath::Max(0.0f, EffectiveDuration), EvaluatedState, false);
+			}
+			return;
+		}
+	}
+
+	const FJWeatherState TargetState = Preset->BuildWeatherState();
+	// If interrupting an in-progress transition, pass nullptr for FromPreset so clients blend from their
+	// current intermediate weather state instead of popping to 100% of the previous target preset.
+	UJWeatherPreset* PreviousPreset = bIsTransitioning ? nullptr : CurrentPreset.Get();
 	CurrentPreset = Preset;
 
 	if (AJWeatherReplicationActor* RepActor = ReplicationActor.Get())
@@ -289,6 +414,7 @@ void UJWeatherWorldSubsystem::SetWeatherPreset(UJWeatherPreset* Preset, float Tr
 
 		OnWeatherPresetChanged.Broadcast(CurrentPreset);
 		OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+		OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 	}
 	else
 	{
@@ -309,11 +435,33 @@ void UJWeatherWorldSubsystem::SetWeatherStateImmediate(const FJWeatherState& New
 	TransitionElapsed = 0.0f;
 	ActiveTransitionDuration = 0.0f;
 	ActiveTransitionCurve = nullptr;
+	SurfaceSimulator.SetStateImmediate(NewState.SurfaceSimState);
 	CurrentGlobalWeather = NewState;
-	TransitionFromState = NewState;
-	TransitionTargetState = NewState;
+	CurrentGlobalWeather.SurfaceSimState = SurfaceSimulator.GetState();
+	TransitionFromState = CurrentGlobalWeather;
+	TransitionTargetState = CurrentGlobalWeather;
+
+	if (ActiveDriver)
+	{
+		ActiveDriver->HandleSetWeatherStateImmediate(CurrentGlobalWeather);
+	}
+
+	if (CurrentPreset && (!NewState.ActivePresetTag.IsValid() || NewState.ActivePresetTag != CurrentPreset->PresetTag))
+	{
+		CurrentPreset = nullptr;
+		OnWeatherPresetChanged.Broadcast(nullptr);
+	}
+
+	if (AJWeatherReplicationActor* RepActor = ReplicationActor.Get())
+	{
+		if (RepActor->HasAuthority())
+		{
+			RepActor->ServerSyncSurfaceState(SurfaceSimulator.GetState());
+		}
+	}
 
 	OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+	OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 }
 
 UJWeatherPreset* UJWeatherWorldSubsystem::GetCurrentPreset() const
@@ -330,7 +478,7 @@ FJWeatherState UJWeatherWorldSubsystem::SampleWeatherAtLocation(const FVector& W
 {
 	FJWeatherState Result = CurrentGlobalWeather;
 
-	TArray<const AJWeatherVolume*> SortedVolumes;
+	TArray<const AJWeatherVolume*, TInlineAllocator<8>> SortedVolumes;
 	SortedVolumes.Reserve(WeatherVolumes.Num());
 	for (const TWeakObjectPtr<AJWeatherVolume>& WeakVolume : WeatherVolumes)
 	{
@@ -343,7 +491,11 @@ FJWeatherState UJWeatherWorldSubsystem::SampleWeatherAtLocation(const FVector& W
 
 	Algo::StableSort(SortedVolumes, [](const AJWeatherVolume* A, const AJWeatherVolume* B)
 	{
-		return A->Priority < B->Priority;
+		if (A->Priority != B->Priority)
+		{
+			return A->Priority < B->Priority;
+		}
+		return A->GetUniqueID() < B->GetUniqueID();
 	});
 
 	for (const AJWeatherVolume* Volume : SortedVolumes)
@@ -356,12 +508,23 @@ FJWeatherState UJWeatherWorldSubsystem::SampleWeatherAtLocation(const FVector& W
 	}
 
 	const float CurrentTime = GetWeatherTimeSeconds();
+	TArray<const FJWeatherStormCell*, TInlineAllocator<8>> SortedCells;
+	SortedCells.Reserve(ActiveStormCells.Num());
 	for (const FJWeatherStormCell& Cell : ActiveStormCells)
 	{
-		const float Weight = Cell.ComputeWeightAtLocation(WorldLocation, CurrentTime);
-		if (Weight > KINDA_SMALL_NUMBER && IsValid(Cell.StormPreset))
+		SortedCells.Add(&Cell);
+	}
+	Algo::Sort(SortedCells, [](const FJWeatherStormCell* A, const FJWeatherStormCell* B)
+	{
+		return A->CellId < B->CellId;
+	});
+
+	for (const FJWeatherStormCell* Cell : SortedCells)
+	{
+		const float Weight = Cell->ComputeWeightAtLocation(WorldLocation, CurrentTime);
+		if (Weight > KINDA_SMALL_NUMBER && IsValid(Cell->StormPreset))
 		{
-			Result.ApplyOverlay(Cell.StormPreset->BuildWeatherState(), Weight);
+			Result.ApplyOverlay(Cell->StormPreset->BuildWeatherState(), Weight);
 		}
 	}
 
@@ -381,6 +544,12 @@ float UJWeatherWorldSubsystem::GetWeatherTimeSeconds() const
 
 void UJWeatherWorldSubsystem::SetActiveDriver(UJWeatherDriver* NewDriver)
 {
+	if (NewDriver && !IsValid(NewDriver))
+	{
+		UE_LOG(LogJWeather, Warning, TEXT("UJWeatherWorldSubsystem::SetActiveDriver called with invalid/pending-kill driver."));
+		return;
+	}
+
 	if (ActiveDriver == NewDriver)
 	{
 		return;
@@ -453,6 +622,12 @@ void UJWeatherWorldSubsystem::RegisterTimeProvider(UObject* Provider)
 	if (!Provider)
 	{
 		TimeProvider.Reset();
+		return;
+	}
+
+	if (!IsValid(Provider))
+	{
+		UE_LOG(LogJWeather, Warning, TEXT("UJWeatherWorldSubsystem::RegisterTimeProvider called with invalid/pending-kill object."));
 		return;
 	}
 
@@ -667,9 +842,14 @@ UJWeatherOcclusionComponent* UJWeatherWorldSubsystem::GetOcclusionComponent() co
 
 float UJWeatherWorldSubsystem::GetShelterFactorAtLocation(const FVector& WorldLocation) const
 {
+	return GetShelterFactorForChannel(WorldLocation, EJWeatherShelterChannel::Any);
+}
+
+float UJWeatherWorldSubsystem::GetShelterFactorForChannel(const FVector& WorldLocation, EJWeatherShelterChannel Channel) const
+{
 	if (const UJWeatherOcclusionComponent* Occlusion = OcclusionComponent.Get())
 	{
-		return Occlusion->ComputeCpuShelterFactor(WorldLocation, ExclusionVolumes);
+		return Occlusion->ComputeCpuShelterFactor(WorldLocation, ExclusionVolumes, Channel);
 	}
 
 	float MaxShelter = 0.0f;
@@ -677,7 +857,7 @@ float UJWeatherWorldSubsystem::GetShelterFactorAtLocation(const FVector& WorldLo
 	{
 		if (const AJWeatherExclusionVolume* Volume = WeakVolume.Get())
 		{
-			MaxShelter = FMath::Max(MaxShelter, Volume->ComputeShelterFactorAtLocation(WorldLocation));
+			MaxShelter = FMath::Max(MaxShelter, Volume->ComputeShelterFactorForChannel(WorldLocation, Channel));
 			if (MaxShelter >= 1.0f)
 			{
 				return 1.0f;
@@ -709,10 +889,32 @@ void UJWeatherWorldSubsystem::RegisterReplicationActor(AJWeatherReplicationActor
 
 	if (!Actor->HasAuthority())
 	{
+		// Non-authoritative clients must follow the server's replicated weather rather than a local driver.
+		if (ActiveDriver)
+		{
+			SetActiveDriver(nullptr);
+		}
+
 		ReplicatedGlobalStateHandle = Actor->OnReplicatedGlobalStateChanged.AddUObject(
 			this, &UJWeatherWorldSubsystem::HandleReplicatedGlobalStateChanged);
+		ReplicatedSurfaceStateHandle = Actor->OnReplicatedSurfaceStateChanged.AddUObject(
+			this, &UJWeatherWorldSubsystem::HandleReplicatedSurfaceStateChanged);
 		ReplicatedStormCellsHandle = Actor->OnReplicatedStormCellsChanged.AddUObject(
 			this, &UJWeatherWorldSubsystem::HandleReplicatedStormCellsChanged);
+
+		if (UWorld* World = GetWorld())
+		{
+			if (!Actor->HasReplicatedGameStateClock() && !GameStateSetHandle.IsValid())
+			{
+				GameStateSetHandle = World->GameStateSetEvent.AddUObject(
+					this, &UJWeatherWorldSubsystem::HandleGameStateSet);
+			}
+		}
+
+		if (Actor->GetReplicatedSurfaceState().bHasValidState)
+		{
+			HandleReplicatedSurfaceStateChanged(Actor->GetReplicatedSurfaceState());
+		}
 
 		if (Actor->GetReplicatedGlobalState().bHasValidState)
 		{
@@ -756,12 +958,32 @@ void UJWeatherWorldSubsystem::UnregisterReplicationActor(AJWeatherReplicationAct
 		ReplicatedGlobalStateHandle.Reset();
 	}
 
+	if (ReplicatedSurfaceStateHandle.IsValid())
+	{
+		Actor->OnReplicatedSurfaceStateChanged.Remove(ReplicatedSurfaceStateHandle);
+		ReplicatedSurfaceStateHandle.Reset();
+	}
+
 	if (ReplicatedStormCellsHandle.IsValid())
 	{
 		Actor->OnReplicatedStormCellsChanged.Remove(ReplicatedStormCellsHandle);
 		ReplicatedStormCellsHandle.Reset();
 	}
 
+	if (UWorld* World = GetWorld())
+	{
+		if (GameStateSetHandle.IsValid())
+		{
+			World->GameStateSetEvent.Remove(GameStateSetHandle);
+			GameStateSetHandle.Reset();
+		}
+	}
+	else
+	{
+		GameStateSetHandle.Reset();
+	}
+
+	bPendingGameStateClockResync = false;
 	ReplicationActor.Reset();
 }
 
@@ -823,30 +1045,47 @@ void UJWeatherWorldSubsystem::HandleReplicatedGlobalStateChanged(const FJWeather
 		return;
 	}
 
+	const FSoftObjectPath FromPath = State.FromPreset.ToSoftObjectPath();
+	const FSoftObjectPath TargetPath = State.TargetPreset.ToSoftObjectPath();
+	const bool bIsSameTransition = bHasAppliedReplicatedGlobalState
+		&& !bPendingGameStateClockResync
+		&& FromPath == LastReplicatedFromPresetPath
+		&& TargetPath == LastReplicatedTargetPresetPath
+		&& FMath::IsNearlyEqual(State.TransitionStartServerTime, LastReplicatedTransitionStartTime, KINDA_SMALL_NUMBER)
+		&& FMath::IsNearlyEqual(State.TransitionDuration, LastReplicatedTransitionDuration, KINDA_SMALL_NUMBER)
+		&& State.RandomSeed == LastReplicatedRandomSeed;
+
+	if (bIsSameTransition)
+	{
+		return;
+	}
+
+	const bool bClockWasMissing = bPendingGameStateClockResync;
+	LastReplicatedFromPresetPath = FromPath;
+	LastReplicatedTargetPresetPath = TargetPath;
+	LastReplicatedTransitionStartTime = State.TransitionStartServerTime;
+	LastReplicatedTransitionDuration = State.TransitionDuration;
+	LastReplicatedRandomSeed = State.RandomSeed;
+	bHasAppliedReplicatedGlobalState = true;
+
 	UJWeatherPreset* FromPreset = State.FromPreset.IsNull() ? nullptr : State.FromPreset.LoadSynchronous();
 	UJWeatherPreset* TargetPreset = State.TargetPreset.IsNull() ? nullptr : State.TargetPreset.LoadSynchronous();
 	CurrentSeed = State.RandomSeed;
 
-	const FJWeatherSurfaceSimState& RepSurface = State.ReplicatedSurfaceState;
-	const bool bHasSurfaceData =
-		RepSurface.Wetness > 0.0f
-		|| RepSurface.PuddleLevel > 0.0f
-		|| RepSurface.SnowAccumulation > 0.0f
-		|| RepSurface.FrostLevel > 0.0f;
-	if (bHasSurfaceData)
-	{
-		SurfaceSimulator.SetStateImmediate(RepSurface);
-	}
-
 	if (IsValid(TargetPreset))
 	{
-		const float ServerTime = ReplicationActor.IsValid()
-			? ReplicationActor->GetServerTimeSeconds()
+		const AJWeatherReplicationActor* RepActor = ReplicationActor.Get();
+		const bool bHasServerClock = !RepActor || RepActor->HasReplicatedGameStateClock();
+		const float ServerTime = RepActor
+			? RepActor->GetServerTimeSeconds()
 			: GetWeatherTimeSeconds();
 		const float Elapsed = FMath::Max(0.0f, ServerTime - State.TransitionStartServerTime);
 		const float Duration = FMath::Max(0.0f, State.TransitionDuration);
 		const FJWeatherState TargetState = TargetPreset->BuildWeatherState();
 
+		bPendingGameStateClockResync = !bHasServerClock && (Duration > KINDA_SMALL_NUMBER);
+
+		const bool bPresetChanged = (CurrentPreset.Get() != TargetPreset) || !bClockWasMissing;
 		CurrentPreset = TargetPreset;
 
 		if (Duration <= KINDA_SMALL_NUMBER || Elapsed >= Duration)
@@ -877,13 +1116,48 @@ void UJWeatherWorldSubsystem::HandleReplicatedGlobalStateChanged(const FJWeather
 			CurrentGlobalWeather.SurfaceSimState = SurfaceSimulator.GetState();
 		}
 
-		OnWeatherPresetChanged.Broadcast(CurrentPreset);
+		if (bPresetChanged)
+		{
+			OnWeatherPresetChanged.Broadcast(CurrentPreset);
+		}
 		OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+		OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
 	}
-	else if (bHasSurfaceData)
+}
+
+void UJWeatherWorldSubsystem::HandleReplicatedSurfaceStateChanged(const FJWeatherReplicatedSurfaceState& State)
+{
+	if (!State.bHasValidState)
 	{
-		CurrentGlobalWeather.SurfaceSimState = SurfaceSimulator.GetState();
-		OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+		return;
+	}
+
+	SurfaceSimulator.SetStateImmediate(State.SurfaceState);
+	CurrentGlobalWeather.SurfaceSimState = SurfaceSimulator.GetState();
+	OnWeatherStateUpdated.Broadcast(CurrentGlobalWeather);
+	OnWeatherStateUpdatedNative.Broadcast(CurrentGlobalWeather);
+}
+
+void UJWeatherWorldSubsystem::HandleGameStateSet(AGameStateBase* InGameState)
+{
+	(void)InGameState;
+
+	if (UWorld* World = GetWorld())
+	{
+		if (GameStateSetHandle.IsValid())
+		{
+			World->GameStateSetEvent.Remove(GameStateSetHandle);
+			GameStateSetHandle.Reset();
+		}
+	}
+
+	if (AJWeatherReplicationActor* RepActor = ReplicationActor.Get())
+	{
+		if (!RepActor->HasAuthority() && RepActor->GetReplicatedGlobalState().bHasValidState)
+		{
+			bPendingGameStateClockResync = true;
+			HandleReplicatedGlobalStateChanged(RepActor->GetReplicatedGlobalState());
+		}
 	}
 }
 

@@ -43,6 +43,21 @@ void UJWeatherDynamicWindBridgeModule::InitializeModule_Implementation(UJWeather
 
 void UJWeatherDynamicWindBridgeModule::DeinitializeModule_Implementation()
 {
+	if (const UJWeatherWorldSubsystem* Subsystem = WeatherSubsystem.Get())
+	{
+		if (UWorld* World = Subsystem->GetWorld())
+		{
+			if (UDynamicWindSubsystem* DynamicWind = World->GetSubsystem<UDynamicWindSubsystem>())
+			{
+				FDynamicWindParameters CalmParams;
+				CalmParams.WindDirection = FVector::ForwardVector;
+				CalmParams.WindSpeed = 0.0f;
+				CalmParams.WindAmplitude = 0.0f;
+				DynamicWind->UpdateWindParameters(CalmParams);
+			}
+		}
+	}
+
 	GustPhase = 0.0;
 	bLoggedUnavailable = false;
 
@@ -98,10 +113,13 @@ void UJWeatherDynamicWindBridgeModule::ApplyWeatherState_Implementation(const FJ
 		EffectiveSpeed += WindSpeed * GustStrength * EvaluateGustWave();
 	}
 
+	const float ScaledSpeed = FMath::Max(EffectiveSpeed * FMath::Max(WindSpeedScale, 0.0f), 0.0f);
+	const float CalmRamp = (ScaledSpeed <= KINDA_SMALL_NUMBER) ? 0.0f : FMath::Clamp(ScaledSpeed, 0.0f, 1.0f);
+
 	FDynamicWindParameters Params;
 	Params.WindDirection = WindDirection;
-	Params.WindSpeed = FMath::Max(EffectiveSpeed * FMath::Max(WindSpeedScale, 0.0f), 0.0f);
-	Params.WindAmplitude = FMath::Max(WindAmplitudeScale, 0.0f);
+	Params.WindSpeed = ScaledSpeed;
+	Params.WindAmplitude = FMath::Max(WindAmplitudeScale, 0.0f) * CalmRamp;
 
 	DynamicWind->UpdateWindParameters(Params);
 }

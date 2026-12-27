@@ -54,6 +54,7 @@
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionTime.h"
+#include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialFunction.h"
@@ -68,6 +69,7 @@
 #include "Misc/PackageName.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Misc/SecureHash.h"
 #include "Modules/JWeatherSurfaceModule.h"
 #include "Modules/ModuleManager.h"
 #include "NiagaraEditorUtilities.h"
@@ -85,10 +87,41 @@
 
 namespace JWeatherStarterContentInternal
 {
-	static const FName JW_MoonPhaseParam(TEXT("JW_MoonPhase"));
-	static const FName JW_NightFactorParam(TEXT("JW_NightFactor"));
-	static const FName JW_MoonDirectionParam(TEXT("JW_MoonDirection"));
-	static const FName JW_MoonColorParam(TEXT("JW_MoonColor"));
+	static FGuid MakeDeterministicGuid(const FString& Key)
+	{
+		uint8 Digest[16] = {};
+		FMD5 Md5;
+		const FTCHARToUTF8 Utf8(*Key);
+		Md5.Update(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
+		Md5.Final(Digest);
+
+		uint32 A = 0;
+		uint32 B = 0;
+		uint32 C = 0;
+		uint32 D = 0;
+		FMemory::Memcpy(&A, Digest + 0, sizeof(uint32));
+		FMemory::Memcpy(&B, Digest + 4, sizeof(uint32));
+		FMemory::Memcpy(&C, Digest + 8, sizeof(uint32));
+		FMemory::Memcpy(&D, Digest + 12, sizeof(uint32));
+		return FGuid(A, B, C, D);
+	}
+
+	template <typename T>
+	static T* FindOrCreateAsset(UPackage* Package, const FName AssetName, const EObjectFlags Flags = RF_Public | RF_Standalone)
+	{
+		if (!Package)
+		{
+			return nullptr;
+		}
+
+		if (T* Existing = FindObject<T>(Package, *AssetName.ToString()))
+		{
+			Existing->SetFlags(Flags);
+			return Existing;
+		}
+
+		return NewObject<T>(Package, AssetName, Flags);
+	}
 
 	static FGameplayTag GetOrAddTag(const TCHAR* TagString)
 	{
@@ -106,7 +139,7 @@ namespace JWeatherStarterContentInternal
 		FCollectionScalarParameter Param;
 		Param.ParameterName = Name;
 		Param.DefaultValue = DefaultValue;
-		Param.Id = FGuid::NewGuid();
+		Param.Id = MakeDeterministicGuid(FString::Printf(TEXT("JWeather.MPC.Scalar.%s"), *Name.ToString()));
 		MPC->ScalarParameters.Add(Param);
 	}
 
@@ -115,7 +148,7 @@ namespace JWeatherStarterContentInternal
 		FCollectionVectorParameter Param;
 		Param.ParameterName = Name;
 		Param.DefaultValue = DefaultValue;
-		Param.Id = FGuid::NewGuid();
+		Param.Id = MakeDeterministicGuid(FString::Printf(TEXT("JWeather.MPC.Vector.%s"), *Name.ToString()));
 		MPC->VectorParameters.Add(Param);
 	}
 
@@ -366,7 +399,8 @@ namespace JWeatherStarterContentInternal
 		UMaterialExpressionTextureSampleParameter2D* Sample =
 			AddMaterialExpression<UMaterialExpressionTextureSampleParameter2D>(Material, PosX, PosY);
 		Sample->ParameterName = ParameterName;
-		Sample->ExpressionGUID = FGuid::NewGuid();
+		Sample->ExpressionGUID = MakeDeterministicGuid(
+			FString::Printf(TEXT("JWeather.Mat.%s.TexParam.%s"), *Material->GetName(), *ParameterName.ToString()));
 		Sample->Group = GroupName;
 		Sample->Texture = DefaultTexture;
 		Sample->SamplerSource = SSM_FromTextureAsset;
@@ -431,13 +465,14 @@ namespace JWeatherStarterContentInternal
 		"float3 L = float3(sin(PhaseAng), 0.0, cos(PhaseAng));\n"
 		"float Lit = smoothstep(-0.04, 0.24, dot(N, L));\n"
 		"float MoonDiscAlpha = DiscMask * Lit * PhaseVis * HorizonMask;\n"
+		"float FullDiscOcc = DiscMask * HorizonMask;\n"
 		"float3 CraterAlbedo = pow(max(MoonTex, 0.0001), 0.9) * 1.15;\n"
 		"float Brightness = lerp(1.6, 3.2, saturate(NightFactor));\n"
 		"float3 DiscRGB = CraterAlbedo * MoonColor * (MoonDiscAlpha * Brightness);\n"
 		"float Ang = acos(clamp(dot(D, M), -1.0, 1.0));\n"
 		"float ScaledAng = Ang / MS;\n"
 		"float Halo = (exp(-ScaledAng * ScaledAng * 48.0) * 0.42 + exp(-ScaledAng * ScaledAng * 8.0) * 0.08) * PhaseVis * HorizonMask * lerp(0.25, 1.0, saturate(NightFactor));\n"
-		"return float4(DiscRGB + MoonColor * Halo, MoonDiscAlpha);"
+		"return float4(DiscRGB + MoonColor * Halo, FullDiscOcc);"
 	);
 
 	static constexpr const TCHAR* GProceduralStarryNightHLSL = TEXT(
@@ -609,7 +644,7 @@ namespace JWeatherStarterContentInternal
 		"float WarpAmt = saturate(CloudShapeWarp);\n"
 		"float2 BaseP = D.xy / max(D.z, 0.14);\n"
 		"float2 RotBase = float2(BaseP.x * CR - BaseP.y * SR, BaseP.x * SR + BaseP.y * CR);\n"
-		"float2 WP = RotBase * (0.42 * InvScale) + float2(Time * CloudDrift * 0.0022, -Time * CloudDrift * 0.0014) + frac(Seed * float2(0.191, 0.353));\n"
+		"float2 WP = RotBase * (0.42 * InvScale) + float2(CloudDrift * 0.0022, -CloudDrift * 0.0014) + frac(Seed * float2(0.191, 0.353));\n"
 		"float2 WarpVec = float2(0.0, 0.0);\n"
 		"float WAmp = 0.52;\n"
 		"[unroll]\n"
@@ -631,14 +666,14 @@ namespace JWeatherStarterContentInternal
 		"float2 RotStrat = float2(StratP.x * CR - StratP.y * SR, StratP.x * SR + StratP.y * CR);\n"
 		"float2 AnvP = D.xy / max(D.z + 0.06 * (1.0 - saturate(D.z)), 0.16);\n"
 		"float2 RotAnv = float2(AnvP.x * CR - AnvP.y * SR, AnvP.x * SR + AnvP.y * CR);\n"
-		"float2 CumUV = RotBase * (0.28 * InvScale) + DomainWarp + float2(Time * CloudDrift * 0.011, Time * CloudDrift * 0.0042) + frac(Seed * float2(0.137, 0.293));\n"
-		"float2 TowUV1 = RotTow * (0.15 * InvScale) + DomainWarp * 1.15 + float2(Time * CloudDrift * 0.0075, Time * CloudDrift * 0.0028) + float2(0.37, 0.61) + frac(Seed * float2(0.271, 0.193));\n"
+		"float2 CumUV = RotBase * (0.28 * InvScale) + DomainWarp + float2(CloudDrift * 0.011, CloudDrift * 0.0042) + frac(Seed * float2(0.137, 0.293));\n"
+		"float2 TowUV1 = RotTow * (0.15 * InvScale) + DomainWarp * 1.15 + float2(CloudDrift * 0.0075, CloudDrift * 0.0028) + float2(0.37, 0.61) + frac(Seed * float2(0.271, 0.193));\n"
 		"float2 TowUV2 = float2(TowUV1.x * 1.66 - TowUV1.y * 1.27, TowUV1.x * 1.27 + TowUV1.y * 1.66) + float2(0.19, 0.47) - DomainWarp * 0.45;\n"
-		"float2 MackUV = RotMack * (0.38 * InvScale) + DomainWarp * 0.85 + float2(Time * CloudDrift * 0.0085, -Time * CloudDrift * 0.0032) + float2(0.23, 0.71) + frac(Seed * float2(0.419, 0.163));\n"
-		"float2 CirUV = float2(RotBase.x * 0.62, RotBase.y * 1.32) * (0.19 * InvScale) + DomainWarp * 0.90 + float2(Time * CloudDrift * 0.0055, Time * CloudDrift * 0.0018) + frac(Seed * float2(0.311, 0.487));\n"
-		"float2 StratUV = RotStrat * (0.09 * InvScale) + DomainWarp * 0.75 + float2(Time * CloudDrift * 0.0045, Time * CloudDrift * 0.0016) + float2(0.51, 0.19) + frac(Seed * float2(0.523, 0.109));\n"
-		"float2 AnvUV = RotAnv * (0.14 * InvScale) + DomainWarp * 0.72 + float2(Time * CloudDrift * 0.0062, Time * CloudDrift * 0.0022) + float2(0.17, 0.43) + frac(Seed * float2(0.613, 0.379));\n"
-		"float2 LentUV = float2(RotBase.x * 0.72, RotBase.y * 1.15) * (0.20 * InvScale) + DomainWarp * 0.38 + float2(Time * CloudDrift * 0.0048, -Time * CloudDrift * 0.0015) + float2(0.63, 0.29) + frac(Seed * float2(0.733, 0.227));\n"
+		"float2 MackUV = RotMack * (0.38 * InvScale) + DomainWarp * 0.85 + float2(CloudDrift * 0.0085, -CloudDrift * 0.0032) + float2(0.23, 0.71) + frac(Seed * float2(0.419, 0.163));\n"
+		"float2 CirUV = float2(RotBase.x * 0.62, RotBase.y * 1.32) * (0.19 * InvScale) + DomainWarp * 0.90 + float2(CloudDrift * 0.0055, CloudDrift * 0.0018) + frac(Seed * float2(0.311, 0.487));\n"
+		"float2 StratUV = RotStrat * (0.09 * InvScale) + DomainWarp * 0.75 + float2(CloudDrift * 0.0045, CloudDrift * 0.0016) + float2(0.51, 0.19) + frac(Seed * float2(0.523, 0.109));\n"
+		"float2 AnvUV = RotAnv * (0.14 * InvScale) + DomainWarp * 0.72 + float2(CloudDrift * 0.0062, CloudDrift * 0.0022) + float2(0.17, 0.43) + frac(Seed * float2(0.613, 0.379));\n"
+		"float2 LentUV = float2(RotBase.x * 0.72, RotBase.y * 1.15) * (0.20 * InvScale) + DomainWarp * 0.38 + float2(CloudDrift * 0.0048, -CloudDrift * 0.0015) + float2(0.63, 0.29) + frac(Seed * float2(0.733, 0.227));\n"
 		"float CirVal = Texture2DSample(CirrusTex, CirrusTexSampler, CirUV).r;\n"
 		"float LentVal = Texture2DSample(LenticularTex, LenticularTexSampler, LentUV).r;\n"
 		"float MackVal = Texture2DSample(CirrusTex, CirrusTexSampler, MackUV).r;\n"
@@ -740,7 +775,7 @@ namespace JWeatherStarterContentInternal
 		"float WarpAmt = saturate(CloudShapeWarp);\n"
 		"float2 BaseP = D.xy / max(D.z, 0.14);\n"
 		"float2 RotBase = float2(BaseP.x * CR - BaseP.y * SR, BaseP.x * SR + BaseP.y * CR);\n"
-		"float2 WP = RotBase * (0.42 * InvScale) + float2(Time * CloudDrift * 0.0022, -Time * CloudDrift * 0.0014) + frac(Seed * float2(0.191, 0.353));\n"
+		"float2 WP = RotBase * (0.42 * InvScale) + float2(CloudDrift * 0.0022, -CloudDrift * 0.0014) + frac(Seed * float2(0.191, 0.353));\n"
 		"float2 WarpVec = float2(0.0, 0.0);\n"
 		"float WAmp = 0.52;\n"
 		"[unroll]\n"
@@ -762,14 +797,14 @@ namespace JWeatherStarterContentInternal
 		"float2 RotStrat = float2(StratP.x * CR - StratP.y * SR, StratP.x * SR + StratP.y * CR);\n"
 		"float2 AnvP = D.xy / max(D.z + 0.06 * (1.0 - saturate(D.z)), 0.16);\n"
 		"float2 RotAnv = float2(AnvP.x * CR - AnvP.y * SR, AnvP.x * SR + AnvP.y * CR);\n"
-		"float2 CumUV = RotBase * (0.28 * InvScale) + DomainWarp + float2(Time * CloudDrift * 0.011, Time * CloudDrift * 0.0042) + frac(Seed * float2(0.137, 0.293));\n"
-		"float2 TowUV1 = RotTow * (0.15 * InvScale) + DomainWarp * 1.15 + float2(Time * CloudDrift * 0.0075, Time * CloudDrift * 0.0028) + float2(0.37, 0.61) + frac(Seed * float2(0.271, 0.193));\n"
+		"float2 CumUV = RotBase * (0.28 * InvScale) + DomainWarp + float2(CloudDrift * 0.011, CloudDrift * 0.0042) + frac(Seed * float2(0.137, 0.293));\n"
+		"float2 TowUV1 = RotTow * (0.15 * InvScale) + DomainWarp * 1.15 + float2(CloudDrift * 0.0075, CloudDrift * 0.0028) + float2(0.37, 0.61) + frac(Seed * float2(0.271, 0.193));\n"
 		"float2 TowUV2 = float2(TowUV1.x * 1.66 - TowUV1.y * 1.27, TowUV1.x * 1.27 + TowUV1.y * 1.66) + float2(0.19, 0.47) - DomainWarp * 0.45;\n"
-		"float2 MackUV = RotMack * (0.38 * InvScale) + DomainWarp * 0.85 + float2(Time * CloudDrift * 0.0085, -Time * CloudDrift * 0.0032) + float2(0.23, 0.71) + frac(Seed * float2(0.419, 0.163));\n"
-		"float2 CirUV = float2(RotBase.x * 0.62, RotBase.y * 1.32) * (0.19 * InvScale) + DomainWarp * 0.90 + float2(Time * CloudDrift * 0.0055, Time * CloudDrift * 0.0018) + frac(Seed * float2(0.311, 0.487));\n"
-		"float2 StratUV = RotStrat * (0.09 * InvScale) + DomainWarp * 0.75 + float2(Time * CloudDrift * 0.0045, Time * CloudDrift * 0.0016) + float2(0.51, 0.19) + frac(Seed * float2(0.523, 0.109));\n"
-		"float2 AnvUV = RotAnv * (0.14 * InvScale) + DomainWarp * 0.72 + float2(Time * CloudDrift * 0.0062, Time * CloudDrift * 0.0022) + float2(0.17, 0.43) + frac(Seed * float2(0.613, 0.379));\n"
-		"float2 LentUV = float2(RotBase.x * 0.72, RotBase.y * 1.15) * (0.20 * InvScale) + DomainWarp * 0.38 + float2(Time * CloudDrift * 0.0048, -Time * CloudDrift * 0.0015) + float2(0.63, 0.29) + frac(Seed * float2(0.733, 0.227));\n"
+		"float2 MackUV = RotMack * (0.38 * InvScale) + DomainWarp * 0.85 + float2(CloudDrift * 0.0085, -CloudDrift * 0.0032) + float2(0.23, 0.71) + frac(Seed * float2(0.419, 0.163));\n"
+		"float2 CirUV = float2(RotBase.x * 0.62, RotBase.y * 1.32) * (0.19 * InvScale) + DomainWarp * 0.90 + float2(CloudDrift * 0.0055, CloudDrift * 0.0018) + frac(Seed * float2(0.311, 0.487));\n"
+		"float2 StratUV = RotStrat * (0.09 * InvScale) + DomainWarp * 0.75 + float2(CloudDrift * 0.0045, CloudDrift * 0.0016) + float2(0.51, 0.19) + frac(Seed * float2(0.523, 0.109));\n"
+		"float2 AnvUV = RotAnv * (0.14 * InvScale) + DomainWarp * 0.72 + float2(CloudDrift * 0.0062, CloudDrift * 0.0022) + float2(0.17, 0.43) + frac(Seed * float2(0.613, 0.379));\n"
+		"float2 LentUV = float2(RotBase.x * 0.72, RotBase.y * 1.15) * (0.20 * InvScale) + DomainWarp * 0.38 + float2(CloudDrift * 0.0048, -CloudDrift * 0.0015) + float2(0.63, 0.29) + frac(Seed * float2(0.733, 0.227));\n"
 		"float CirVal = Texture2DSample(CirrusTex, CirrusTexSampler, CirUV).r;\n"
 		"float LentVal = Texture2DSample(LenticularTex, LenticularTexSampler, LentUV).r;\n"
 		"float MackVal = Texture2DSample(CirrusTex, CirrusTexSampler, MackUV).r;\n"
@@ -810,40 +845,40 @@ namespace JWeatherStarterContentInternal
 		"float LentHalfW = max(HalfW * 0.65, 0.06);\n"
 		"float LentA = smoothstep(0.32 - LentHalfW, 0.48 + LentHalfW, LentVal) * saturate(LenticularWeight) * Horizon * 0.86;\n"
 		"float LentShade = pow(max(saturate(LentVal * 1.38 - 0.08 + KeyDot * 0.42), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 1.0) { LentShade = floor(LentShade * CelBands) / CelBands; }\n"
+		"if (CelBands >= 2.0) { LentShade = floor(LentShade * CelBands) / CelBands; }\n"
 		"float LentEdge = saturate(1.0 - abs(LentVal - 0.42) * 3.5);\n"
 		"float3 LentRGB = lerp(ShadowCol * 0.94, LitCol * 1.05, lerp(0.36, 1.0, LentShade)) + RimCol * (RimPow * RimStrength * (0.38 + 0.44 * LentEdge) * RimBoost);\n"
 		"Premul = LentRGB * LentA + Premul * (1.0 - LentA);\n"
 		"OutA = LentA + OutA * (1.0 - LentA);\n"
 		"float MackA = smoothstep(MackThresh - max(HalfW, 0.06), MackThresh + max(HalfW, 0.06), MackVal) * saturate(MackerelWeight) * Horizon * 0.84;\n"
 		"float MackShade = pow(max(saturate(MackVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 1.0) { MackShade = floor(MackShade * CelBands) / CelBands; }\n"
+		"if (CelBands >= 2.0) { MackShade = floor(MackShade * CelBands) / CelBands; }\n"
 		"float3 MackRGB = lerp(ShadowCol, LitCol, lerp(0.22, 1.0, MackShade)) + RimCol * (RimPow * RimStrength * 0.42 * RimBoost);\n"
 		"Premul = MackRGB * MackA + Premul * (1.0 - MackA);\n"
 		"OutA = MackA + OutA * (1.0 - MackA);\n"
 		"float StratA = smoothstep(Thresh - 0.26, Thresh + 0.26, StratVal) * saturate(StratusWeight) * Horizon * 0.86 * CovGate;\n"
 		"float StratShade = pow(max(saturate(StratVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 1.0) { StratShade = floor(StratShade * CelBands) / CelBands; }\n"
+		"if (CelBands >= 2.0) { StratShade = floor(StratShade * CelBands) / CelBands; }\n"
 		"float3 StratRGB = lerp(ShadowCol * 0.85, LitCol * 0.92, StratShade) + RimCol * (RimPow * RimStrength * 0.25 * RimBoost);\n"
 		"Premul = StratRGB * StratA + Premul * (1.0 - StratA);\n"
 		"OutA = StratA + OutA * (1.0 - StratA);\n"
 		"float TowA = smoothstep(Thresh - HalfW, Thresh + HalfW, TowVal) * saturate(ToweringWeight) * Horizon * CovGate;\n"
 		"float TowShade = pow(max(saturate(TowVal * 1.55 - 0.25 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 1.0) { TowShade = floor(TowShade * CelBands) / CelBands; }\n"
+		"if (CelBands >= 2.0) { TowShade = floor(TowShade * CelBands) / CelBands; }\n"
 		"float TowEdge = saturate(1.0 - abs(TowVal - Thresh) * 4.2);\n"
 		"float3 TowRGB = lerp(ShadowCol * 0.84, LitCol * 1.04, TowShade) + RimCol * (RimPow * RimStrength * (0.42 + 0.58 * TowEdge) * RimBoost);\n"
 		"Premul = TowRGB * TowA + Premul * (1.0 - TowA);\n"
 		"OutA = TowA + OutA * (1.0 - TowA);\n"
 		"float AnvA = smoothstep(AnvilThresh - max(HalfW, 0.04), AnvilThresh + max(HalfW, 0.04), AnvVal) * EffAnvilW * Horizon * AnvilGate;\n"
 		"float AnvShade = pow(max(saturate(AnvVal * 1.65 - 0.30 + KeyDot * 0.42), 0.0001), lerp(1.15, 1.55, Storminess));\n"
-		"if (CelBands >= 1.0) { AnvShade = floor(AnvShade * CelBands) / CelBands; }\n"
+		"if (CelBands >= 2.0) { AnvShade = floor(AnvShade * CelBands) / CelBands; }\n"
 		"float AnvEdge = saturate(1.0 - abs(AnvVal - AnvilThresh) * 4.4);\n"
 		"float3 AnvRGB = lerp(ShadowCol * lerp(0.76, 0.50, Storminess), LitCol * 1.08, AnvShade) + RimCol * (RimPow * RimStrength * (0.50 + 0.72 * AnvEdge) * RimBoost);\n"
 		"Premul = AnvRGB * AnvA + Premul * (1.0 - AnvA);\n"
 		"OutA = AnvA + OutA * (1.0 - AnvA);\n"
 		"float CumA = smoothstep(Thresh - HalfW, Thresh + HalfW, CumVal) * saturate(CumulusWeight) * Horizon * CovGate;\n"
 		"float CumShade = pow(max(saturate(CumVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 1.0) { CumShade = floor(CumShade * CelBands) / CelBands; }\n"
+		"if (CelBands >= 2.0) { CumShade = floor(CumShade * CelBands) / CelBands; }\n"
 		"float CumEdge = saturate(1.0 - abs(CumVal - Thresh) * 4.2);\n"
 		"float3 CumRGB = lerp(ShadowCol, LitCol, CumShade) + RimCol * (RimPow * RimStrength * (0.42 + 0.55 * CumEdge) * RimBoost);\n"
 		"Premul = CumRGB * CumA + Premul * (1.0 - CumA);\n"
@@ -2295,7 +2330,7 @@ UTexture2D* UJWeatherStarterContentCommandlet::ImportTextureFromPNG(
 		return nullptr;
 	}
 
-	UTexture2D* Texture = NewObject<UTexture2D>(Package, FName(*AssetName), RF_Public | RF_Standalone);
+	UTexture2D* Texture = JWeatherStarterContentInternal::FindOrCreateAsset<UTexture2D>(Package, FName(*AssetName));
 	if (!Texture)
 	{
 		return nullptr;
@@ -2328,8 +2363,8 @@ UMaterialParameterCollection* UJWeatherStarterContentCommandlet::CreateMaterialP
 		return nullptr;
 	}
 
-	UMaterialParameterCollection* MPC = NewObject<UMaterialParameterCollection>(
-		Package, TEXT("MPC_JWeather"), RF_Public | RF_Standalone);
+	UMaterialParameterCollection* MPC = JWeatherStarterContentInternal::FindOrCreateAsset<UMaterialParameterCollection>(
+		Package, TEXT("MPC_JWeather"));
 	if (!MPC)
 	{
 		return nullptr;
@@ -2354,7 +2389,7 @@ UMaterialParameterCollection* UJWeatherStarterContentCommandlet::CreateMaterialP
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_CloudDensity, 0.5f);
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_CloudAltitudeKm, 2.0f);
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_CloudLayerHeightKm, 4.0f);
-	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_CloudWindDrift, 1.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_CloudWindDrift, 0.0f);
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_CloudLightAttenuation, 0.0f);
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_TemperatureCelsius, 20.0f);
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_ShelterFactor, 0.0f);
@@ -2388,10 +2423,11 @@ UMaterialParameterCollection* UJWeatherStarterContentCommandlet::CreateMaterialP
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_CloudShapeWarp, 0.35f);
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_AnvilStormWeight, 0.0f);
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_LenticularWeight, 0.0f);
-	JWeatherStarterContentInternal::AddScalarParam(MPC, JWeatherStarterContentInternal::JW_MoonPhaseParam, 1.0f);
-	JWeatherStarterContentInternal::AddScalarParam(MPC, JWeatherStarterContentInternal::JW_NightFactorParam, 0.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_MoonPhase, 1.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_NightFactor, 0.0f);
 
 	// 13 vector parameters matching FJWeatherMPCParams + moon parameters
+	const FVector DefaultSunDir = FVector(0.55, 0.35, 0.75).GetSafeNormal();
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_WindDirection, FLinearColor(1.0f, 0.0f, 0.0f, 0.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_CloudTint, FLinearColor::White);
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_AtmosphereTint, FLinearColor::White);
@@ -2402,11 +2438,14 @@ UMaterialParameterCollection* UJWeatherStarterContentCommandlet::CreateMaterialP
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_SunDiscColor, FLinearColor(1.0f, 0.95f, 0.80f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_CloudLitColor, FLinearColor(1.0f, 0.97f, 0.92f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_CloudShadowColor, FLinearColor(0.42f, 0.48f, 0.72f, 1.0f));
-	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_SunDirection, FLinearColor(0.55f, 0.35f, 0.75f, 0.0f));
-	JWeatherStarterContentInternal::AddVectorParam(MPC, JWeatherStarterContentInternal::JW_MoonDirectionParam, FLinearColor(0.0f, -0.5f, 0.866f, 0.0f));
-	JWeatherStarterContentInternal::AddVectorParam(MPC, JWeatherStarterContentInternal::JW_MoonColorParam, FLinearColor(0.78f, 0.86f, 1.0f, 1.0f));
+	JWeatherStarterContentInternal::AddVectorParam(
+		MPC,
+		FJWeatherMPCParams::JW_SunDirection,
+		FLinearColor(static_cast<float>(DefaultSunDir.X), static_cast<float>(DefaultSunDir.Y), static_cast<float>(DefaultSunDir.Z), 0.0f));
+	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_MoonDirection, FLinearColor(0.0f, -0.5f, 0.8660254f, 0.0f));
+	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_MoonColor, FLinearColor(0.78f, 0.86f, 1.0f, 1.0f));
 
-	MPC->StateId = FGuid::NewGuid();
+	MPC->StateId = JWeatherStarterContentInternal::MakeDeterministicGuid(TEXT("JWeather.MPC.StateId"));
 #if WITH_EDITOR
 	MPC->PostEditChange();
 #endif
@@ -2424,8 +2463,8 @@ UNiagaraParameterCollection* UJWeatherStarterContentCommandlet::CreateNiagaraPar
 		return nullptr;
 	}
 
-	UNiagaraParameterCollection* NPC = NewObject<UNiagaraParameterCollection>(
-		Package, TEXT("NPC_JWeather"), RF_Public | RF_Standalone);
+	UNiagaraParameterCollection* NPC = JWeatherStarterContentInternal::FindOrCreateAsset<UNiagaraParameterCollection>(
+		Package, TEXT("NPC_JWeather"));
 	if (!NPC)
 	{
 		return nullptr;
@@ -2466,8 +2505,8 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateSurfaceMaterialFunct
 		return nullptr;
 	}
 
-	UMaterialFunction* Func = NewObject<UMaterialFunction>(
-		Package, TEXT("MF_JWeatherSurface"), RF_Public | RF_Standalone);
+	UMaterialFunction* Func = JWeatherStarterContentInternal::FindOrCreateAsset<UMaterialFunction>(
+		Package, TEXT("MF_JWeatherSurface"));
 	if (!Func)
 	{
 		return nullptr;
@@ -2476,6 +2515,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateSurfaceMaterialFunct
 #if WITH_EDITORONLY_DATA
 	using namespace JWeatherStarterContentInternal;
 
+	Func->GetExpressionCollection().Empty();
 	Func->Description = TEXT("Applies JWeather wetness darkening, puddles with animated concentric raindrop ripples, top-facing snow accumulation, and frost sheen driven by MPC_JWeather. Compatible with DefaultLit and Substrate materials.");
 	Func->bExposeToLibrary = true;
 	Func->LibraryCategoriesText.Reset();
@@ -2650,7 +2690,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateSurfaceMaterialFunct
 		AddFunctionExpression<UMaterialExpressionSaturate>(Func, 40, 1980);
 	RadialFalloff->Input.Connect(0, FalloffOneMinus);
 
-	// Wave = Sin(Dist * 30.0 - Time * 10.0) in true radians (Period = 0.0f)
+	// Wave = Sin(Dist * 30.0 - Time * 10.0) in true radians (Period = UE_TWO_PI avoids UE 5.9 Period == 0.0 bug)
 	UMaterialExpressionMultiply* DistPhase =
 		AddFunctionExpression<UMaterialExpressionMultiply>(Func, -360, 1800);
 	DistPhase->A.Connect(0, TileDist);
@@ -2673,7 +2713,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateSurfaceMaterialFunct
 	UMaterialExpressionSine* RippleWave =
 		AddFunctionExpression<UMaterialExpressionSine>(Func, 40, 1820);
 	RippleWave->Input.Connect(0, RipplePhase);
-	RippleWave->Period = 0.0f;
+	RippleWave->Period = UE_TWO_PI;
 
 	UMaterialExpressionMultiply* AttenuatedRipple =
 		AddFunctionExpression<UMaterialExpressionMultiply>(Func, 240, 1880);
@@ -2706,7 +2746,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateSurfaceMaterialFunct
 	RippleScalar->A.Connect(0, AttenuatedRipple);
 	RippleScalar->B.Connect(0, RippleAmplitude);
 
-	// Add ripple along radial tangent XY vector (zero at tile center -> NaN-free) and Normalize
+	// Add ripple along radial world XY vector (zero at tile center -> NaN-free), transform to tangent space, and Normalize
 	UMaterialExpressionMultiply* RipplePerturbXY =
 		AddFunctionExpression<UMaterialExpressionMultiply>(Func, 760, 1620);
 	RipplePerturbXY->A.Connect(0, TileOffset);
@@ -2721,13 +2761,19 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateSurfaceMaterialFunct
 	RipplePerturbXYZ->A.Connect(0, RipplePerturbXY);
 	RipplePerturbXYZ->B.Connect(0, ZeroZ);
 
+	UMaterialExpressionTransform* RipplePerturbTS =
+		AddFunctionExpression<UMaterialExpressionTransform>(Func, 1030, 1640);
+	RipplePerturbTS->TransformSourceType = TRANSFORMSOURCE_World;
+	RipplePerturbTS->TransformType = TRANSFORM_Tangent;
+	RipplePerturbTS->Input.Connect(0, RipplePerturbXYZ);
+
 	UMaterialExpressionAdd* PerturbedNormal =
-		AddFunctionExpression<UMaterialExpressionAdd>(Func, 1120, 380);
+		AddFunctionExpression<UMaterialExpressionAdd>(Func, 1180, 380);
 	PerturbedNormal->A.Connect(0, InNormal);
-	PerturbedNormal->B.Connect(0, RipplePerturbXYZ);
+	PerturbedNormal->B.Connect(0, RipplePerturbTS);
 
 	UMaterialExpressionNormalize* FinalNormal =
-		AddFunctionExpression<UMaterialExpressionNormalize>(Func, 1300, 380);
+		AddFunctionExpression<UMaterialExpressionNormalize>(Func, 1360, 380);
 	FinalNormal->VectorInput.Connect(0, PerturbedNormal);
 
 	// -------------------------------------------------------------------------
@@ -2840,8 +2886,8 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateFoliageWindMaterialF
 		return nullptr;
 	}
 
-	UMaterialFunction* Func = NewObject<UMaterialFunction>(
-		Package, TEXT("MF_JWeatherFoliageWind"), RF_Public | RF_Standalone);
+	UMaterialFunction* Func = JWeatherStarterContentInternal::FindOrCreateAsset<UMaterialFunction>(
+		Package, TEXT("MF_JWeatherFoliageWind"));
 	if (!Func)
 	{
 		return nullptr;
@@ -2850,6 +2896,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateFoliageWindMaterialF
 #if WITH_EDITORONLY_DATA
 	using namespace JWeatherStarterContentInternal;
 
+	Func->GetExpressionCollection().Empty();
 	Func->Description = TEXT("Computes procedural foliage wind WorldPositionOffset (primary directional sway + high-frequency leaf flutter) driven by MPC_JWeather. Compatible with DefaultLit and Substrate materials.");
 	Func->bExposeToLibrary = true;
 	Func->LibraryCategoriesText.Reset();
@@ -2940,7 +2987,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateFoliageWindMaterialF
 	UMaterialExpressionSine* SwaySin =
 		AddFunctionExpression<UMaterialExpressionSine>(Func, -120, -320);
 	SwaySin->Input.Connect(0, SwayPhase);
-	SwaySin->Period = 0.0f;
+	SwaySin->Period = UE_TWO_PI;
 
 	UMaterialExpressionAdd* SwayWave =
 		AddFunctionExpression<UMaterialExpressionAdd>(Func, 80, -320);
@@ -3040,7 +3087,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateFoliageWindMaterialF
 	UMaterialExpressionSine* FlutterSin =
 		AddFunctionExpression<UMaterialExpressionSine>(Func, 80, 800);
 	FlutterSin->Input.Connect(0, FlutterPhase);
-	FlutterSin->Period = 0.0f;
+	FlutterSin->Period = UE_TWO_PI;
 
 	UMaterialExpressionMultiply* FlutterSpeedBoost =
 		AddFunctionExpression<UMaterialExpressionMultiply>(Func, -920, 480);
@@ -3123,7 +3170,7 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 		return nullptr;
 	}
 
-	UMaterial* Mat = NewObject<UMaterial>(Package, TEXT("M_JWeather_SkyBackdrop"), RF_Public | RF_Standalone);
+	UMaterial* Mat = JWeatherStarterContentInternal::FindOrCreateAsset<UMaterial>(Package, TEXT("M_JWeather_SkyBackdrop"));
 	if (!Mat)
 	{
 		return nullptr;
@@ -3136,6 +3183,9 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 
 #if WITH_EDITORONLY_DATA
 	using namespace JWeatherStarterContentInternal;
+
+	Mat->GetExpressionCollection().Empty();
+	Mat->GetEditorOnlyData()->EmissiveColor.Expression = nullptr;
 
 	// Outward view ray (-CameraVectorWS normalized)
 	UMaterialExpressionCameraVectorWS* CamVec = AddMaterialExpression<UMaterialExpressionCameraVectorWS>(Mat, -2400, -400);
@@ -3152,15 +3202,15 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 	UMaterialExpressionCollectionParameter* SunDirRaw =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDirection, -2400, -160);
 	UMaterialExpressionCollectionParameter* MoonDirRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_MoonDirectionParam, -2400, 20);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonDirection, -2400, 20);
 	UMaterialExpressionCollectionParameter* MoonColorRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_MoonColorParam, -2400, 180);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonColor, -2400, 180);
 	UMaterialExpressionCollectionParameter* MoonPhaseParam =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_MoonPhaseParam, -2400, 340);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonPhase, -2400, 340);
 	UMaterialExpressionCollectionParameter* MoonSizeParam =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonSize, -2400, 410);
 	UMaterialExpressionCollectionParameter* NightFactorParam =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_NightFactorParam, -2400, 480);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NightFactor, -2400, 480);
 	UMaterialExpressionCollectionParameter* MilkyWayIntParam =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MilkyWayIntensity, -2400, 780);
 	UMaterialExpressionCollectionParameter* StarIntParam =
@@ -3261,6 +3311,9 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 		Mat, TEXT("SkyboxEquirectUV"), CMOT_Float2, GSkyboxEquirectUVHLSL, SkyboxUVInputs, -1520, -240);
 	UMaterialExpressionTextureSampleParameter2D* OptionalSkyboxSample = AddTextureSampleParameter2D(
 		Mat, TEXT("OptionalSkyboxTexture"), DefaultSkyboxTex, SkyboxUVExpr, 0, -1180, -240, TEXT("Skybox"));
+	// Explicit MipLevel 0 prevents 1px vertical seam artifacts where atan2 wraps U from 1 to 0.
+	OptionalSkyboxSample->MipValueMode = TMVM_MipLevel;
+	OptionalSkyboxSample->ConstMipValue = 0;
 
 	// 5. Double Rainbow (primary ~42 deg + inverted secondary ~51 deg)
 	const FCustomPinArg RainbowInputs[] = {
@@ -3296,7 +3349,6 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 		{ TEXT("LenticularWeight"), LenticularWeightParam, 0 },
 		{ TEXT("CloudDrift"), CloudDriftParam, 0 },
 		{ TEXT("CloudScale"), CloudScaleParam, 0 },
-		{ TEXT("Time"), TimeExpr, 0 },
 		{ TEXT("CloudVariationSeed"), CloudSeedParam, 0 },
 		{ TEXT("CloudShapeWarp"), CloudShapeWarpParam, 0 },
 		{ TEXT("CloudTint"), CloudTintRGB, 0 },
@@ -3359,7 +3411,7 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 		return nullptr;
 	}
 
-	UMaterial* Mat = NewObject<UMaterial>(Package, TEXT("M_JWeather_AnimeSky"), RF_Public | RF_Standalone);
+	UMaterial* Mat = JWeatherStarterContentInternal::FindOrCreateAsset<UMaterial>(Package, TEXT("M_JWeather_AnimeSky"));
 	if (!Mat)
 	{
 		return nullptr;
@@ -3372,6 +3424,9 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 
 #if WITH_EDITORONLY_DATA
 	using namespace JWeatherStarterContentInternal;
+
+	Mat->GetExpressionCollection().Empty();
+	Mat->GetEditorOnlyData()->EmissiveColor.Expression = nullptr;
 
 	// Outward view ray (-CameraVectorWS normalized)
 	UMaterialExpressionCameraVectorWS* CamVec = AddMaterialExpression<UMaterialExpressionCameraVectorWS>(Mat, -2400, -900);
@@ -3406,15 +3461,15 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 	UMaterialExpressionCollectionParameter* SunColorRaw =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDiscColor, -2400, 440);
 	UMaterialExpressionCollectionParameter* MoonDirRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_MoonDirectionParam, -2400, 620);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonDirection, -2400, 620);
 	UMaterialExpressionCollectionParameter* MoonColorRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_MoonColorParam, -2400, 760);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonColor, -2400, 760);
 	UMaterialExpressionCollectionParameter* MoonPhaseParam =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_MoonPhaseParam, -2400, 900);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonPhase, -2400, 900);
 	UMaterialExpressionCollectionParameter* MoonSizeParam =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonSize, -2400, 970);
 	UMaterialExpressionCollectionParameter* NightFactorParam =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_NightFactorParam, -2400, 1040);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NightFactor, -2400, 1040);
 	UMaterialExpressionCollectionParameter* MilkyWayIntParam =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MilkyWayIntensity, -2400, 1180);
 	UMaterialExpressionCollectionParameter* StarIntParam =
@@ -3487,14 +3542,16 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 		"float StormSkyDim = lerp(1.0, 0.52, Storminess * (1.0 - Night));\n"
 		"float3 NightZenith = float3(0.01, 0.02, 0.09);\n"
 		"float3 NightHorizon = float3(0.04, 0.08, 0.22);\n"
+		"float3 NightNadir = float3(0.005, 0.01, 0.03);\n"
 		"float3 ZCol = lerp(ZenithColor, NightZenith, Night);\n"
 		"float3 HCol = lerp(HorizonColor, NightHorizon, Night);\n"
+		"float3 NCol = lerp(NadirColor, NightNadir, Night);\n"
 		"float Elev = saturate(D.z);\n"
 		"float Grad = pow(max(1.0 - Elev, 0.0001), max(HorizonExp, 0.1));\n"
-		"if (CelBands >= 1.0) { Grad = floor(Grad * CelBands) / CelBands; }\n"
+		"if (CelBands >= 2.0) { Grad = floor(Grad * CelBands) / CelBands; }\n"
 		"float3 Upper = lerp(ZCol, HCol, Grad);\n"
 		"float Below = saturate(-D.z * 4.0);\n"
-		"float3 Base = lerp(Upper, NadirColor, Below) * StormSkyDim;\n"
+		"float3 Base = lerp(Upper, NCol, Below) * StormSkyDim;\n"
 		"float SunDot = saturate(dot(D, S));\n"
 		"float SS = clamp(SunSizeScale, 0.2, 5.0);\n"
 		"float EffSunRadius = clamp(SunSize * SS, 0.0005, 0.45);\n"
@@ -3571,6 +3628,9 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 		Mat, TEXT("SkyboxEquirectUV"), CMOT_Float2, GSkyboxEquirectUVHLSL, SkyboxUVInputs, -1580, -80);
 	UMaterialExpressionTextureSampleParameter2D* OptionalSkyboxSample = AddTextureSampleParameter2D(
 		Mat, TEXT("OptionalSkyboxTexture"), DefaultSkyboxTex, SkyboxUVExpr, 0, -1240, -80, TEXT("Skybox"));
+	// Explicit MipLevel 0 prevents 1px vertical seam artifacts where atan2 wraps U from 1 to 0.
+	OptionalSkyboxSample->MipValueMode = TMVM_MipLevel;
+	OptionalSkyboxSample->ConstMipValue = 0;
 
 	// 5. Double Rainbow (behind foreground anime clouds)
 	const FCustomPinArg RainbowInputs[] = {
@@ -3608,7 +3668,6 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 		{ TEXT("LenticularWeight"), LenticularWeightParam, 0 },
 		{ TEXT("CloudDrift"), CloudDriftParam, 0 },
 		{ TEXT("CloudScale"), CloudScaleParam, 0 },
-		{ TEXT("Time"), TimeExpr, 0 },
 		{ TEXT("CloudVariationSeed"), CloudSeedParam, 0 },
 		{ TEXT("CloudShapeWarp"), CloudShapeWarpParam, 0 },
 		{ TEXT("Crispness"), CloudCrispParam, 0 },
@@ -3665,7 +3724,7 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateMoonDiscMaterial(
 		return nullptr;
 	}
 
-	UMaterial* Mat = NewObject<UMaterial>(Package, TEXT("M_JWeather_MoonDisc"), RF_Public | RF_Standalone);
+	UMaterial* Mat = JWeatherStarterContentInternal::FindOrCreateAsset<UMaterial>(Package, TEXT("M_JWeather_MoonDisc"));
 	if (!Mat)
 	{
 		return nullptr;
@@ -3674,16 +3733,20 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateMoonDiscMaterial(
 	Mat->SetShadingModel(MSM_Unlit);
 	Mat->BlendMode = BLEND_Additive;
 	Mat->TwoSided = false;
+	Mat->bIsSky = true;
 
 #if WITH_EDITORONLY_DATA
 	using namespace JWeatherStarterContentInternal;
 
+	Mat->GetExpressionCollection().Empty();
+	Mat->GetEditorOnlyData()->EmissiveColor.Expression = nullptr;
+
 	UMaterialExpressionCollectionParameter* MoonColorRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_MoonColorParam, -1400, -240);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonColor, -1400, -240);
 	UMaterialExpressionComponentMask* MoonColorRGB =
 		AddMaterialComponentMask(Mat, MoonColorRaw, true, true, true, false, -1180, -240);
 	UMaterialExpressionCollectionParameter* MoonPhaseParam =
-		AddMaterialMPCParam(Mat, SourceMPC, JW_MoonPhaseParam, -1400, 120);
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonPhase, -1400, 120);
 
 	UMaterialExpressionVertexNormalWS* VertexNormalWS =
 		AddMaterialExpression<UMaterialExpressionVertexNormalWS>(Mat, -1400, 420);
@@ -3833,8 +3896,8 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateStylizedSurfaceMater
 		return nullptr;
 	}
 
-	UMaterialFunction* Func = NewObject<UMaterialFunction>(
-		Package, TEXT("MF_JWeatherStylizedSurface"), RF_Public | RF_Standalone);
+	UMaterialFunction* Func = JWeatherStarterContentInternal::FindOrCreateAsset<UMaterialFunction>(
+		Package, TEXT("MF_JWeatherStylizedSurface"));
 	if (!Func)
 	{
 		return nullptr;
@@ -3843,6 +3906,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateStylizedSurfaceMater
 #if WITH_EDITORONLY_DATA
 	using namespace JWeatherStarterContentInternal;
 
+	Func->GetExpressionCollection().Empty();
 	Func->Description = TEXT("Applies cel-banded wetness darkening and crisp step-edge snow accumulation driven by MPC_JWeather for anime and toon world surfaces.");
 	Func->bExposeToLibrary = true;
 	Func->LibraryCategoriesText.Reset();
@@ -3862,7 +3926,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateStylizedSurfaceMater
 	UMaterialExpressionCollectionParameter* CelBandsParam =
 		AddMPCParam(Func, SourceMPC, FJWeatherMPCParams::JW_CelShadingBands, -1100, -460);
 
-	// Cel-banded wetness darkening
+	// Cel-banded wetness darkening (requires CelBands >= 2 to quantize; 0/1 stays smooth)
 	UMaterialExpressionMax* SafeBands = AddFunctionExpression<UMaterialExpressionMax>(Func, -860, -460);
 	SafeBands->A.Connect(0, CelBandsParam);
 	SafeBands->ConstB = 1.0f;
@@ -3883,7 +3947,7 @@ UMaterialFunction* UJWeatherStarterContentCommandlet::CreateStylizedSurfaceMater
 
 	UMaterialExpressionIf* WetMask = AddFunctionExpression<UMaterialExpressionIf>(Func, -120, -60);
 	WetMask->A.Connect(0, CelBandsParam);
-	WetMask->ConstB = 1.0f;
+	WetMask->ConstB = 2.0f;
 	WetMask->AGreaterThanB.Connect(0, WetStepped);
 	WetMask->AEqualsB.Connect(0, WetStepped);
 	WetMask->ALessThanB.Connect(0, WetSat);
@@ -3982,12 +4046,20 @@ UJWeatherPreset* UJWeatherStarterContentCommandlet::CreatePresetAsset(
 		return nullptr;
 	}
 
-	UJWeatherPreset* Preset = NewObject<UJWeatherPreset>(
-		Package, FName(*AssetName), RF_Public | RF_Standalone);
+	UJWeatherPreset* Preset = JWeatherStarterContentInternal::FindOrCreateAsset<UJWeatherPreset>(
+		Package, FName(*AssetName));
 	if (!Preset)
 	{
 		return nullptr;
 	}
+
+	Preset->PresetTag = FGameplayTag();
+	Preset->DisplayName = FText::GetEmpty();
+	Preset->DefaultTransitionDuration = 10.0f;
+	Preset->TransitionCurve = nullptr;
+	Preset->Fragments.Reset();
+	Preset->CustomScalars.Reset();
+	Preset->CustomColors.Reset();
 
 	ConfigureFn(Preset);
 
@@ -4010,8 +4082,8 @@ UJWeatherTransitionGraph* UJWeatherStarterContentCommandlet::CreateDefaultTransi
 		return nullptr;
 	}
 
-	UJWeatherTransitionGraph* Graph = NewObject<UJWeatherTransitionGraph>(
-		Package, TEXT("DA_JWeather_DefaultTransitionGraph"), RF_Public | RF_Standalone);
+	UJWeatherTransitionGraph* Graph = JWeatherStarterContentInternal::FindOrCreateAsset<UJWeatherTransitionGraph>(
+		Package, TEXT("DA_JWeather_DefaultTransitionGraph"));
 	if (!Graph)
 	{
 		return nullptr;
@@ -4307,15 +4379,27 @@ bool UJWeatherStarterContentCommandlet::GenerateStarterMetaSounds(const FString&
 	// Graph inputs matching UJWeatherAudioModule
 	const FMetaSoundBuilderNodeOutputHandle InRainIntensity = AddMetaSoundFloatInput(Builder, TEXT("RainIntensity"), 0.0f);
 	const FMetaSoundBuilderNodeOutputHandle InWindSpeed = AddMetaSoundFloatInput(Builder, TEXT("WindSpeed"), 0.0f);
-	AddMetaSoundFloatInput(Builder, TEXT("WindGust"), 0.0f);
-	AddMetaSoundFloatInput(Builder, TEXT("ShelterFactor"), 0.0f);
+	const FMetaSoundBuilderNodeOutputHandle InWindGust = AddMetaSoundFloatInput(Builder, TEXT("WindGust"), 0.0f);
+	const FMetaSoundBuilderNodeOutputHandle InShelterFactor = AddMetaSoundFloatInput(Builder, TEXT("ShelterFactor"), 0.0f);
 	const FMetaSoundBuilderNodeOutputHandle InIndoorLPF = AddMetaSoundFloatInput(Builder, TEXT("IndoorLowPassCutoffHz"), 20000.0f);
 	const FMetaSoundBuilderNodeOutputHandle InAmbientVol = AddMetaSoundFloatInput(Builder, TEXT("AmbientVolumeMultiplier"), 1.0f);
+	const FMetaSoundBuilderNodeOutputHandle InThunderIntensity = AddMetaSoundFloatInput(Builder, TEXT("ThunderIntensity"), 1.0f);
 	const FMetaSoundBuilderNodeOutputHandle InThunderTrigger = AddMetaSoundTriggerInput(Builder, TEXT("ThunderTrigger"));
+
+	bool bGraphOk =
+		InRainIntensity.IsSet()
+		&& InWindSpeed.IsSet()
+		&& InWindGust.IsSet()
+		&& InShelterFactor.IsSet()
+		&& InIndoorLPF.IsSet()
+		&& InAmbientVol.IsSet()
+		&& InThunderIntensity.IsSet()
+		&& InThunderTrigger.IsSet();
 
 	const FMetasoundFrontendClassName NoiseClass{ TEXT("UE"), TEXT("Noise"), TEXT("Audio") };
 	const FMetasoundFrontendClassName OnePoleLPFClass{ TEXT("UE"), TEXT("One-Pole Low Pass Filter"), TEXT("Audio") };
 	const FMetasoundFrontendClassName BiquadClass{ TEXT("UE"), TEXT("Biquad Filter"), TEXT("Audio") };
+	const FMetasoundFrontendClassName AddFloatClass{ TEXT("UE"), TEXT("Add"), TEXT("Float") };
 	const FMetasoundFrontendClassName MulFloatClass{ TEXT("UE"), TEXT("Multiply"), TEXT("Float") };
 	const FMetasoundFrontendClassName MulAudioFloatClass{ TEXT("UE"), TEXT("Multiply"), TEXT("Audio by Float") };
 	const FMetasoundFrontendClassName MulAudioClass{ TEXT("UE"), TEXT("Multiply"), TEXT("Audio") };
@@ -4323,13 +4407,14 @@ bool UJWeatherStarterContentCommandlet::GenerateStarterMetaSounds(const FString&
 	const FMetasoundFrontendClassName ADEnvelopeAudioClass{ TEXT("AD Envelope"), TEXT("AD Envelope"), TEXT("Audio") };
 	const FMetasoundFrontendClassName MixerMono3Class{ TEXT("AudioMixer"), TEXT("Audio Mixer (Mono, 3)"), FName() };
 
-	auto AddNodeChecked = [Builder](const FMetasoundFrontendClassName& ClassName, const int32 MajorVersion, const TCHAR* Label) -> FMetaSoundNodeHandle
+	auto AddNodeChecked = [Builder, &bGraphOk](const FMetasoundFrontendClassName& ClassName, const int32 MajorVersion, const TCHAR* Label) -> FMetaSoundNodeHandle
 	{
 		EMetaSoundBuilderResult NodeRes = EMetaSoundBuilderResult::Failed;
 		const FMetaSoundNodeHandle Handle = Builder->AddNodeByClassName(ClassName, NodeRes, MajorVersion);
 		if (NodeRes != EMetaSoundBuilderResult::Succeeded || !Handle.IsSet())
 		{
 			UE_LOG(LogJWeather, Error, TEXT("JWeatherStarterContentCommandlet: failed to add MetaSound node '%s'."), Label);
+			bGraphOk = false;
 		}
 		return Handle;
 	};
@@ -4340,82 +4425,97 @@ bool UJWeatherStarterContentCommandlet::GenerateStarterMetaSounds(const FString&
 	const FMetaSoundNodeHandle RainGain = AddNodeChecked(MulFloatClass, 1, TEXT("RainGain"));
 	const FMetaSoundNodeHandle RainMul = AddNodeChecked(MulAudioFloatClass, 1, TEXT("RainMul"));
 
-	SetMetaSoundIntDefault(Builder, RainNoise, TEXT("Seed"), -1);
-	SetMetaSoundIntDefault(Builder, RainNoise, TEXT("Type"), 0); // Pink
-	SetMetaSoundFloatDefault(Builder, RainLPF, TEXT("Cutoff Frequency"), 4500.0f);
-	SetMetaSoundFloatDefault(Builder, RainGain, TEXT("AdditionalOperands"), 0.45f);
+	bGraphOk &= SetMetaSoundIntDefault(Builder, RainNoise, TEXT("Seed"), -1);
+	bGraphOk &= SetMetaSoundIntDefault(Builder, RainNoise, TEXT("Type"), 0); // Pink
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, RainLPF, TEXT("Cutoff Frequency"), 4500.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, RainGain, TEXT("AdditionalOperands"), 0.45f);
 
-	ConnectMetaSoundNodes(Builder, RainNoise, TEXT("Audio"), RainLPF, TEXT("In"));
-	ConnectMetaSoundHandles(Builder, InRainIntensity, RainGain, TEXT("PrimaryOperand"));
-	ConnectMetaSoundNodes(Builder, RainLPF, TEXT("Out"), RainMul, TEXT("PrimaryOperand"));
-	ConnectMetaSoundNodes(Builder, RainGain, TEXT("Out"), RainMul, TEXT("AdditionalOperands"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, RainNoise, TEXT("Audio"), RainLPF, TEXT("In"));
+	bGraphOk &= ConnectMetaSoundHandles(Builder, InRainIntensity, RainGain, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, RainLPF, TEXT("Out"), RainMul, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, RainGain, TEXT("Out"), RainMul, TEXT("AdditionalOperands"));
 
-	// 2. Wind branch: Pink Noise -> One-Pole LPF (380 Hz) -> gain (Clamp(WindSpeed / 25, 0, 1) * 0.55)
+	// 2. Wind branch: Pink Noise -> One-Pole LPF (380 Hz) -> gain (Clamp((WindSpeed + WindGust * 8.0) / 25, 0, 1) * 0.55)
 	const FMetaSoundNodeHandle WindNoise = AddNodeChecked(NoiseClass, 1, TEXT("WindNoise"));
 	const FMetaSoundNodeHandle WindLPF = AddNodeChecked(OnePoleLPFClass, 1, TEXT("WindLPF"));
+	const FMetaSoundNodeHandle WindGustBoost = AddNodeChecked(MulFloatClass, 1, TEXT("WindGustBoost"));
+	const FMetaSoundNodeHandle WindSpeedSum = AddNodeChecked(AddFloatClass, 1, TEXT("WindSpeedSum"));
 	const FMetaSoundNodeHandle WindMap = AddNodeChecked(MapRangeFloatClass, 1, TEXT("WindMap"));
 	const FMetaSoundNodeHandle WindGain = AddNodeChecked(MulFloatClass, 1, TEXT("WindGain"));
 	const FMetaSoundNodeHandle WindMul = AddNodeChecked(MulAudioFloatClass, 1, TEXT("WindMul"));
 
-	SetMetaSoundIntDefault(Builder, WindNoise, TEXT("Seed"), 1337);
-	SetMetaSoundIntDefault(Builder, WindNoise, TEXT("Type"), 0); // Pink
-	SetMetaSoundFloatDefault(Builder, WindLPF, TEXT("Cutoff Frequency"), 380.0f);
-	SetMetaSoundFloatDefault(Builder, WindMap, TEXT("In Range A"), 0.0f);
-	SetMetaSoundFloatDefault(Builder, WindMap, TEXT("In Range B"), 25.0f);
-	SetMetaSoundFloatDefault(Builder, WindMap, TEXT("Out Range A"), 0.0f);
-	SetMetaSoundFloatDefault(Builder, WindMap, TEXT("Out Range B"), 1.0f);
-	SetMetaSoundBoolDefault(Builder, WindMap, TEXT("Clamped"), true);
-	SetMetaSoundFloatDefault(Builder, WindGain, TEXT("AdditionalOperands"), 0.55f);
+	bGraphOk &= SetMetaSoundIntDefault(Builder, WindNoise, TEXT("Seed"), 1337);
+	bGraphOk &= SetMetaSoundIntDefault(Builder, WindNoise, TEXT("Type"), 0); // Pink
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, WindLPF, TEXT("Cutoff Frequency"), 380.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, WindGustBoost, TEXT("AdditionalOperands"), 8.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, WindMap, TEXT("In Range A"), 0.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, WindMap, TEXT("In Range B"), 25.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, WindMap, TEXT("Out Range A"), 0.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, WindMap, TEXT("Out Range B"), 1.0f);
+	bGraphOk &= SetMetaSoundBoolDefault(Builder, WindMap, TEXT("Clamped"), true);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, WindGain, TEXT("AdditionalOperands"), 0.55f);
 
-	ConnectMetaSoundNodes(Builder, WindNoise, TEXT("Audio"), WindLPF, TEXT("In"));
-	ConnectMetaSoundHandles(Builder, InWindSpeed, WindMap, TEXT("In"));
-	ConnectMetaSoundNodes(Builder, WindMap, TEXT("Out Value"), WindGain, TEXT("PrimaryOperand"));
-	ConnectMetaSoundNodes(Builder, WindLPF, TEXT("Out"), WindMul, TEXT("PrimaryOperand"));
-	ConnectMetaSoundNodes(Builder, WindGain, TEXT("Out"), WindMul, TEXT("AdditionalOperands"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, WindNoise, TEXT("Audio"), WindLPF, TEXT("In"));
+	bGraphOk &= ConnectMetaSoundHandles(Builder, InWindGust, WindGustBoost, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundHandles(Builder, InWindSpeed, WindSpeedSum, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, WindGustBoost, TEXT("Out"), WindSpeedSum, TEXT("AdditionalOperands"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, WindSpeedSum, TEXT("Out"), WindMap, TEXT("In"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, WindMap, TEXT("Out Value"), WindGain, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, WindLPF, TEXT("Out"), WindMul, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, WindGain, TEXT("Out"), WindMul, TEXT("AdditionalOperands"));
 
-	// 3. Thunder branch: Pink Noise -> Biquad LPF v2 (140 Hz) * AD Envelope (Attack 0.08s, Decay 2.8s)
+	// 3. Thunder branch: Pink Noise -> Biquad LPF v2 (140 Hz) * AD Envelope (Attack 0.08s, Decay 2.8s) * ThunderIntensity
 	const FMetaSoundNodeHandle ThunderNoise = AddNodeChecked(NoiseClass, 1, TEXT("ThunderNoise"));
 	const FMetaSoundNodeHandle ThunderFilter = AddNodeChecked(BiquadClass, 2, TEXT("ThunderFilter"));
 	const FMetaSoundNodeHandle ThunderEnv = AddNodeChecked(ADEnvelopeAudioClass, 1, TEXT("ThunderEnv"));
 	const FMetaSoundNodeHandle ThunderMul = AddNodeChecked(MulAudioClass, 1, TEXT("ThunderMul"));
+	const FMetaSoundNodeHandle ThunderIntensityMul = AddNodeChecked(MulAudioFloatClass, 1, TEXT("ThunderIntensityMul"));
 
-	SetMetaSoundIntDefault(Builder, ThunderNoise, TEXT("Seed"), 7777);
-	SetMetaSoundIntDefault(Builder, ThunderNoise, TEXT("Type"), 0); // Pink
-	SetMetaSoundFloatDefault(Builder, ThunderFilter, TEXT("Cutoff Frequency"), 140.0f);
-	SetMetaSoundFloatDefault(Builder, ThunderFilter, TEXT("Bandwidth"), 1.2f);
-	SetMetaSoundFloatDefault(Builder, ThunderFilter, TEXT("Gain"), 0.0f);
-	SetMetaSoundIntDefault(Builder, ThunderFilter, TEXT("Type"), 0); // Lowpass
-	SetMetaSoundFloatDefault(Builder, ThunderEnv, TEXT("Attack Time"), 0.08f);
-	SetMetaSoundFloatDefault(Builder, ThunderEnv, TEXT("Decay Time"), 2.8f);
-	SetMetaSoundFloatDefault(Builder, ThunderEnv, TEXT("Attack Curve"), 0.5f);
-	SetMetaSoundFloatDefault(Builder, ThunderEnv, TEXT("Decay Curve"), 1.8f);
-	SetMetaSoundBoolDefault(Builder, ThunderEnv, TEXT("Looping"), false);
-	SetMetaSoundBoolDefault(Builder, ThunderEnv, TEXT("Hard Reset"), true);
+	bGraphOk &= SetMetaSoundIntDefault(Builder, ThunderNoise, TEXT("Seed"), 7777);
+	bGraphOk &= SetMetaSoundIntDefault(Builder, ThunderNoise, TEXT("Type"), 0); // Pink
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ThunderFilter, TEXT("Cutoff Frequency"), 140.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ThunderFilter, TEXT("Bandwidth"), 1.2f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ThunderFilter, TEXT("Gain"), 0.0f);
+	bGraphOk &= SetMetaSoundIntDefault(Builder, ThunderFilter, TEXT("Type"), 0); // Lowpass
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ThunderEnv, TEXT("Attack Time"), 0.08f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ThunderEnv, TEXT("Decay Time"), 2.8f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ThunderEnv, TEXT("Attack Curve"), 0.5f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ThunderEnv, TEXT("Decay Curve"), 1.8f);
+	bGraphOk &= SetMetaSoundBoolDefault(Builder, ThunderEnv, TEXT("Looping"), false);
+	bGraphOk &= SetMetaSoundBoolDefault(Builder, ThunderEnv, TEXT("Hard Reset"), true);
 
-	ConnectMetaSoundNodes(Builder, ThunderNoise, TEXT("Audio"), ThunderFilter, TEXT("In"));
-	ConnectMetaSoundHandles(Builder, InThunderTrigger, ThunderEnv, TEXT("Trigger"));
-	ConnectMetaSoundNodes(Builder, ThunderFilter, TEXT("Out"), ThunderMul, TEXT("PrimaryOperand"));
-	ConnectMetaSoundNodes(Builder, ThunderEnv, TEXT("Out Envelope"), ThunderMul, TEXT("AdditionalOperands"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, ThunderNoise, TEXT("Audio"), ThunderFilter, TEXT("In"));
+	bGraphOk &= ConnectMetaSoundHandles(Builder, InThunderTrigger, ThunderEnv, TEXT("Trigger"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, ThunderFilter, TEXT("Out"), ThunderMul, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, ThunderEnv, TEXT("Out Envelope"), ThunderMul, TEXT("AdditionalOperands"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, ThunderMul, TEXT("Out"), ThunderIntensityMul, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundHandles(Builder, InThunderIntensity, ThunderIntensityMul, TEXT("AdditionalOperands"));
 
 	// Mix 3 branches -> Shelter Biquad LPF v2 -> AmbientVolumeMultiplier -> Mono Out
 	const FMetaSoundNodeHandle Mixer = AddNodeChecked(MixerMono3Class, 1, TEXT("Mixer"));
 	const FMetaSoundNodeHandle ShelterFilter = AddNodeChecked(BiquadClass, 2, TEXT("ShelterFilter"));
 	const FMetaSoundNodeHandle MasterMul = AddNodeChecked(MulAudioFloatClass, 1, TEXT("MasterMul"));
 
-	SetMetaSoundFloatDefault(Builder, Mixer, TEXT("Gain 0"), 1.0f);
-	SetMetaSoundFloatDefault(Builder, Mixer, TEXT("Gain 1"), 1.0f);
-	SetMetaSoundFloatDefault(Builder, Mixer, TEXT("Gain 2"), 1.0f);
-	SetMetaSoundFloatDefault(Builder, ShelterFilter, TEXT("Bandwidth"), 1.0f);
-	SetMetaSoundFloatDefault(Builder, ShelterFilter, TEXT("Gain"), 0.0f);
-	SetMetaSoundIntDefault(Builder, ShelterFilter, TEXT("Type"), 0); // Lowpass
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, Mixer, TEXT("Gain 0"), 1.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, Mixer, TEXT("Gain 1"), 1.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, Mixer, TEXT("Gain 2"), 1.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ShelterFilter, TEXT("Bandwidth"), 1.0f);
+	bGraphOk &= SetMetaSoundFloatDefault(Builder, ShelterFilter, TEXT("Gain"), 0.0f);
+	bGraphOk &= SetMetaSoundIntDefault(Builder, ShelterFilter, TEXT("Type"), 0); // Lowpass
 
-	ConnectMetaSoundNodes(Builder, RainMul, TEXT("Out"), Mixer, TEXT("In 0"));
-	ConnectMetaSoundNodes(Builder, WindMul, TEXT("Out"), Mixer, TEXT("In 1"));
-	ConnectMetaSoundNodes(Builder, ThunderMul, TEXT("Out"), Mixer, TEXT("In 2"));
-	ConnectMetaSoundNodes(Builder, Mixer, TEXT("Out"), ShelterFilter, TEXT("In"));
-	ConnectMetaSoundHandles(Builder, InIndoorLPF, ShelterFilter, TEXT("Cutoff Frequency"));
-	ConnectMetaSoundNodes(Builder, ShelterFilter, TEXT("Out"), MasterMul, TEXT("PrimaryOperand"));
-	ConnectMetaSoundHandles(Builder, InAmbientVol, MasterMul, TEXT("AdditionalOperands"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, RainMul, TEXT("Out"), Mixer, TEXT("In 0"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, WindMul, TEXT("Out"), Mixer, TEXT("In 1"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, ThunderIntensityMul, TEXT("Out"), Mixer, TEXT("In 2"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, Mixer, TEXT("Out"), ShelterFilter, TEXT("In"));
+	bGraphOk &= ConnectMetaSoundHandles(Builder, InIndoorLPF, ShelterFilter, TEXT("Cutoff Frequency"));
+	bGraphOk &= ConnectMetaSoundNodes(Builder, ShelterFilter, TEXT("Out"), MasterMul, TEXT("PrimaryOperand"));
+	bGraphOk &= ConnectMetaSoundHandles(Builder, InAmbientVol, MasterMul, TEXT("AdditionalOperands"));
+
+	if (!bGraphOk)
+	{
+		UE_LOG(LogJWeather, Error, TEXT("JWeatherStarterContentCommandlet: failed to wire one or more MetaSound nodes for '%s'."), *AssetName);
+		return false;
+	}
 
 	EMetaSoundBuilderResult OutFindRes = EMetaSoundBuilderResult::Failed;
 	const FMetaSoundBuilderNodeOutputHandle MasterOut = Builder->FindNodeOutputByName(MasterMul, TEXT("Out"), OutFindRes);
@@ -4464,8 +4564,7 @@ bool UJWeatherStarterContentCommandlet::GenerateStarterMetaSounds(const FString&
 			return false;
 		}
 
-		UMetaSoundSource* Source = NewObject<UMetaSoundSource>(
-			BuiltPackage, FName(*AssetName), RF_Public | RF_Standalone);
+		UMetaSoundSource* Source = FindOrCreateAsset<UMetaSoundSource>(BuiltPackage, FName(*AssetName));
 		if (!Source)
 		{
 			UE_LOG(LogJWeather, Error, TEXT("JWeatherStarterContentCommandlet: failed to allocate UMetaSoundSource '%s'."), *AssetName);

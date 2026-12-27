@@ -56,13 +56,13 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "JWeather|SkyRig")
 	TObjectPtr<UStaticMeshComponent> SkyBackdropComponent;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clock", meta = (ClampMin = "0.0", ClampMax = "24.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_CelestialClock, Category = "JWeather|Clock", meta = (ClampMin = "0.0", ClampMax = "24.0"))
 	float TimeOfDayHours = 10.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clock")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "JWeather|Clock")
 	bool bAdvanceTime = true;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clock", meta = (ClampMin = "0.01"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "JWeather|Clock", meta = (ClampMin = "0.01"))
 	float DayLengthMinutes = 24.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clock", meta = (ClampMin = "-90.0", ClampMax = "90.0"))
@@ -77,10 +77,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Clock", meta = (ClampMin = "0.0"))
 	float BaseMoonIntensity = 2.2f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_CelestialClock, Category = "JWeather|Moon", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float MoonPhase = 1.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_CelestialClock, Category = "JWeather|Moon")
 	bool bAutoLunarPhaseFromCalendar = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Moon")
@@ -107,10 +107,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Calendar")
 	bool bEnableSeasonalDeclination = true;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Calendar", meta = (ClampMin = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_CelestialClock, Category = "JWeather|Calendar", meta = (ClampMin = "1"))
 	int32 Year = 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Calendar", meta = (ClampMin = "1", ClampMax = "365"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_CelestialClock, Category = "JWeather|Calendar", meta = (ClampMin = "1", ClampMax = "365"))
 	int32 DayOfYear = 80;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Calendar")
@@ -144,7 +144,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Moon")
 	void SetMoonPhase(float NewPhase);
 
-	/** Returns the active lunar phase in [0, 1] (manual MoonPhase or 29.53-day calendar cycle). */
+	/** Returns the active lunar phase in [0, 1] (manual MoonPhase or continuous 29.53-day calendar cycle). */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Moon")
 	float GetEffectiveMoonPhase() const;
 
@@ -164,8 +164,11 @@ public:
 	virtual bool IsNightTime_Implementation() const override;
 
 	// AActor interface
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void PostRegisterAllComponents() override;
+	virtual void PostUnregisterAllComponents() override;
+	virtual void Destroyed() override;
 	virtual void Tick(float DeltaTime) override;
 
 	static float WrapTimeOfDayHours(float Hours);
@@ -178,7 +181,11 @@ protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
+	UFUNCTION()
+	void OnRep_CelestialClock();
+
 private:
+	bool IsDrivenBySkyAtmosphereModule() const;
 	void ApplyMoonDiscMaterialIfNeeded();
 	void ApplySkyBackdropMaterialIfNeeded();
 	void RegisterWithWeatherSubsystem();

@@ -28,8 +28,15 @@ struct JWEATHERCORE_API FJWeatherFragment
 
 	/**
 	 * Blends this fragment in-place toward Other by Alpha (expected to share the same UScriptStruct).
+	 * Full-state blends overwrite discrete tags and soft asset pointers once Alpha >= 0.5.
 	 */
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) {}
+
+	/**
+	 * Overlays a partial fragment in-place onto this fragment by Weight (expected to share the same UScriptStruct).
+	 * Preserves existing discrete tags and soft asset pointers when Other leaves them unset.
+	 */
+	virtual void OverlayWith(const FJWeatherFragment& Other, float Weight) { BlendWith(Other, Weight); }
 };
 
 USTRUCT(BlueprintType)
@@ -206,6 +213,7 @@ struct JWEATHERCORE_API FJWeatherPrecipitationFragment : public FJWeatherFragmen
 	TSoftObjectPtr<UNiagaraSystem> NiagaraSystemOverride;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
+	virtual void OverlayWith(const FJWeatherFragment& Other, float Weight) override;
 };
 
 USTRUCT(BlueprintType)
@@ -295,6 +303,7 @@ struct JWEATHERCORE_API FJWeatherAudioFragment : public FJWeatherFragment
 	float MaxThunderDelaySeconds = 5.0f;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
+	virtual void OverlayWith(const FJWeatherFragment& Other, float Weight) override;
 };
 
 USTRUCT(BlueprintType)
@@ -389,4 +398,5 @@ struct JWEATHERCORE_API FJWeatherStylizedFragment : public FJWeatherFragment
 	TSoftObjectPtr<UTexture2D> OptionalSkyboxTexture;
 
 	virtual void BlendWith(const FJWeatherFragment& Other, float Alpha) override;
+	virtual void OverlayWith(const FJWeatherFragment& Other, float Weight) override;
 };

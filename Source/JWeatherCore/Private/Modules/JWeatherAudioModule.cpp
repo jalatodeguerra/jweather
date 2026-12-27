@@ -85,17 +85,19 @@ void UJWeatherAudioModule::DeinitializeModule_Implementation()
 	PendingThunderEvents.Reset();
 	ActiveRainSoundRef.Reset();
 	ActiveWindSoundRef.Reset();
+	FailedSoundPaths.Reset();
 	SmoothedShelterFactor = 0.0f;
 	CurrentLowPassCutoffHz = OpenAirLowPassCutoffHz;
 	CachedMinThunderDelaySeconds = 0.5f;
 	CachedMaxThunderDelaySeconds = 5.0f;
+	ThunderTailRemainingSeconds = 0.0f;
 
 	Super::DeinitializeModule_Implementation();
 }
 
 void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState& ResolvedState, float DeltaTime)
 {
-	const float SafeDeltaTime = FMath::Max(0.0f, DeltaTime);
+	const float SafeDeltaTime = FMath::IsFinite(DeltaTime) ? FMath::Max(0.0f, DeltaTime) : 0.0f;
 
 	const FJWeatherAudioFragment* AudioFrag = ResolvedState.FindFragment<FJWeatherAudioFragment>();
 	const FJWeatherPrecipitationFragment* PrecipFrag = ResolvedState.FindFragment<FJWeatherPrecipitationFragment>();
@@ -111,25 +113,19 @@ void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState
 	const float WindSpeed = WindFrag ? FMath::Max(0.0f, WindFrag->WindSpeed) : 0.0f;
 	const float WindGust = WindFrag ? FMath::Clamp(WindFrag->GustStrength, 0.0f, 1.0f) : 0.0f;
 
-	const float TargetShelterFactor = ResolveTargetShelterFactor(ResolvedState);
-	if (ShelterInterpSpeed <= 0.0f)
-	{
-		SmoothedShelterFactor = TargetShelterFactor;
-	}
-	else
-	{
-		SmoothedShelterFactor = FMath::FInterpTo(SmoothedShelterFactor, TargetShelterFactor, SafeDeltaTime, ShelterInterpSpeed);
-	}
-	SmoothedShelterFactor = FMath::Clamp(SmoothedShelterFactor, 0.0f, 1.0f);
-	CurrentLowPassCutoffHz = FMath::Lerp(OpenAirLowPassCutoffHz, IndoorLowPassCutoffHz, SmoothedShelterFactor);
-
 	UJWeatherWorldSubsystem* Subsystem = GetWeatherSubsystem();
 	UWorld* World = Subsystem ? Subsystem->GetWorld() : nullptr;
+	const bool bIsDedicatedServer = (World != nullptr && World->GetNetMode() == NM_DedicatedServer);
 	const bool bShouldPlayAudio = World
 		&& (World->IsGameWorld() || bPlayAudioInEditorWorlds)
-		&& World->GetNetMode() != NM_DedicatedServer;
+		&& !bIsDedicatedServer;
 
 	// Always advance pending thunder countdowns so headless and unit-test worlds can verify dispatch timing.
+	if (ThunderTailRemainingSeconds > 0.0f)
+	{
+		ThunderTailRemainingSeconds = FMath::Max(0.0f, ThunderTailRemainingSeconds - SafeDeltaTime);
+	}
+
 	TArray<FJWeatherPendingThunder> ReadyThunderEvents;
 	for (int32 Index = PendingThunderEvents.Num() - 1; Index >= 0; --Index)
 	{
@@ -141,6 +137,24 @@ void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState
 			PendingThunderEvents.RemoveAt(Index);
 		}
 	}
+
+	if (bIsDedicatedServer)
+	{
+		StopAllAudioComponents();
+		return;
+	}
+
+	const float TargetShelterFactor = ResolveTargetShelterFactor(ResolvedState);
+	if (ShelterInterpSpeed <= 0.0f)
+	{
+		SmoothedShelterFactor = TargetShelterFactor;
+	}
+	else
+	{
+		SmoothedShelterFactor = FMath::FInterpTo(SmoothedShelterFactor, TargetShelterFactor, SafeDeltaTime, ShelterInterpSpeed);
+	}
+	SmoothedShelterFactor = FMath::Clamp(SmoothedShelterFactor, 0.0f, 1.0f);
+	CurrentLowPassCutoffHz = FMath::Lerp(OpenAirLowPassCutoffHz, IndoorLowPassCutoffHz, SmoothedShelterFactor);
 
 	if (!bShouldPlayAudio)
 	{
@@ -161,19 +175,31 @@ void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState
 	const bool bIsUnifiedAmbience = !RainSoundRef.IsNull()
 		&& RainSoundRef.ToSoftObjectPath() == JWeatherAudioParams::DefaultUnifiedAmbiencePath;
 
+	if (!ReadyThunderEvents.IsEmpty() && ThunderSoundRef.IsNull() && bIsUnifiedAmbience)
+	{
+		ThunderTailRemainingSeconds = FMath::Max(ThunderTailRemainingSeconds, FMath::Max(0.0f, ThunderTailHoldSeconds));
+	}
+
+	// Unified MS_JWeather_Ambience applies AmbientVolumeMultiplier and ShelterFilter internally,
+	// so keep UAudioComponent volume at 1.0 and skip duplicate engine LPF to avoid quadratic gain / double filtering.
 	const float RainVolume = bIsUnifiedAmbience
-		? FMath::Clamp(AmbientVolumeMultiplier, 0.0f, 4.0f)
+		? 1.0f
 		: FMath::Clamp(RainIntensity * AmbientVolumeMultiplier, 0.0f, 4.0f);
 	const bool bHasActiveWeatherForAmbience = (RainIntensity > ActivationThreshold)
-		|| (WindSpeed > 2.0f)
+		|| (WindSpeed > ActivationThreshold)
 		|| (PendingThunderEvents.Num() > 0)
-		|| (ReadyThunderEvents.Num() > 0);
+		|| (ReadyThunderEvents.Num() > 0)
+		|| (ThunderTailRemainingSeconds > 0.0f);
 	const bool bShouldPlayRain = AmbientVolumeMultiplier > KINDA_SMALL_NUMBER
 		&& (bIsUnifiedAmbience ? bHasActiveWeatherForAmbience : (RainIntensity > ActivationThreshold));
 
 	const float NormalizedWind = FMath::Clamp(WindSpeed / 20.0f, 0.0f, 1.0f);
 	const float WindVolume = FMath::Clamp(NormalizedWind * (1.0f + WindGust * 0.25f) * AmbientVolumeMultiplier, 0.0f, 4.0f);
-	const bool bShouldPlayWind = WindSpeed > ActivationThreshold && AmbientVolumeMultiplier > KINDA_SMALL_NUMBER;
+	const bool bHasExplicitWindOverride = (AudioFrag && !AudioFrag->WindLoopSound.IsNull());
+	// Avoid double wind synthesis when unified ambience already synthesizes wind unless a custom wind override is supplied.
+	const bool bShouldPlayWind = (!bIsUnifiedAmbience || bHasExplicitWindOverride)
+		&& WindSpeed > ActivationThreshold
+		&& AmbientVolumeMultiplier > KINDA_SMALL_NUMBER;
 
 	UpdateLoopAudioComponent(
 		World,
@@ -181,6 +207,7 @@ void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState
 		ActiveRainSoundRef,
 		RainSoundRef,
 		bShouldPlayRain,
+		bIsUnifiedAmbience,
 		RainVolume,
 		RainIntensity,
 		SnowIntensity,
@@ -194,6 +221,7 @@ void UJWeatherAudioModule::ApplyWeatherState_Implementation(const FJWeatherState
 		ActiveWindSoundRef,
 		WindSoundRef,
 		bShouldPlayWind,
+		false,
 		WindVolume,
 		RainIntensity,
 		SnowIntensity,
@@ -222,6 +250,7 @@ void UJWeatherAudioModule::UpdateLoopAudioComponent(
 	TSoftObjectPtr<USoundBase>& ActiveSoundRef,
 	const TSoftObjectPtr<USoundBase>& DesiredSoundRef,
 	bool bShouldPlay,
+	bool bUseInternalMetaSoundGainAndLPF,
 	float VolumeMultiplier,
 	float RainIntensity,
 	float SnowIntensity,
@@ -281,9 +310,12 @@ void UJWeatherAudioModule::UpdateLoopAudioComponent(
 	Component->SetVolumeMultiplier(VolumeMultiplier);
 	ApplySharedAudioParameters(Component, RainIntensity, SnowIntensity, WindSpeed, WindGust, AmbientVolumeMultiplier);
 
-	const bool bEnableLowPass = SmoothedShelterFactor > 0.01f;
+	const bool bEnableLowPass = !bUseInternalMetaSoundGainAndLPF && (SmoothedShelterFactor > 0.01f);
 	Component->SetLowPassFilterEnabled(bEnableLowPass);
-	Component->SetLowPassFilterFrequency(CurrentLowPassCutoffHz);
+	if (bEnableLowPass)
+	{
+		Component->SetLowPassFilterFrequency(CurrentLowPassCutoffHz);
+	}
 
 	if (!Component->IsPlaying())
 	{
@@ -443,7 +475,7 @@ float UJWeatherAudioModule::ResolveTargetShelterFactor(const FJWeatherState& Res
 
 			if (bHasListenerLocation)
 			{
-				return FMath::Clamp(Subsystem->GetShelterFactorAtLocation(ListenerLocation), 0.0f, 1.0f);
+				return FMath::Clamp(Subsystem->GetShelterFactorForChannel(ListenerLocation, EJWeatherShelterChannel::Audio), 0.0f, 1.0f);
 			}
 		}
 	}
@@ -463,9 +495,16 @@ USoundBase* UJWeatherAudioModule::LoadSoundAsset(const TSoftObjectPtr<USoundBase
 		return Loaded;
 	}
 
+	const FSoftObjectPath SoundPath = SoundRef.ToSoftObjectPath();
+	if (FailedSoundPaths.Contains(SoundPath))
+	{
+		return nullptr;
+	}
+
 	USoundBase* LoadedSync = SoundRef.LoadSynchronous();
 	if (!LoadedSync)
 	{
+		FailedSoundPaths.Add(SoundPath);
 		UE_LOG(LogJWeather, Warning, TEXT("UJWeatherAudioModule failed to load sound asset: %s"), *SoundRef.ToString());
 	}
 	return LoadedSync;

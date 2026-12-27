@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Data/JWeatherTypes.h"
 #include "Engine/EngineTypes.h"
 #include "JWeatherOcclusionComponent.generated.h"
 
@@ -28,6 +29,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Occlusion")
 	bool bEnableGpuDepthCapture = true;
 
+	/** Automatically registers with UJWeatherWorldSubsystem and initializes GPU capture on BeginPlay for local non-dedicated-server owners. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Occlusion")
+	bool bAutoRegisterWithSubsystem = true;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Occlusion", meta = (ClampMin = "64", ClampMax = "2048"))
 	int32 CaptureResolution = 512;
 
@@ -36,6 +41,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Occlusion")
 	float CaptureHeightOffset = 5000.0f;
+
+	/** Coarse vertical snap increment (cm) for the capture origin Z so stairs/slopes/head-bob do not trigger per-frame recaptures. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Occlusion", meta = (ClampMin = "1.0"))
+	float CaptureZSnapStep = 100.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "JWeather|Occlusion", meta = (ClampMin = "0.0"))
 	float UpwardTraceDistance = 5000.0f;
@@ -68,7 +77,7 @@ public:
 	void InitializeOcclusionCapture();
 
 	/**
-	 * Snaps FocusLocation XY to the capture texel grid and schedules a deferred capture only when moved or dirty.
+	 * Snaps FocusLocation XY to the capture texel grid (and Z to CaptureZSnapStep) and schedules a deferred capture only when moved or dirty.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "JWeather|Occlusion")
 	void UpdateFocusLocation(const FVector& FocusLocation);
@@ -86,17 +95,22 @@ public:
 	FVector GetLastSnappedCaptureOrigin() const;
 
 	/**
-	 * Evaluates CPU shelter factor as the max of exclusion volumes and an upward line trace.
+	 * Evaluates CPU shelter factor as the max of exclusion volumes (filtered by Channel) and an upward line trace.
 	 */
 	float ComputeCpuShelterFactor(
 		const FVector& Location,
-		const TArray<TWeakObjectPtr<AJWeatherExclusionVolume>>& ExclusionVolumes) const;
+		const TArray<TWeakObjectPtr<AJWeatherExclusionVolume>>& ExclusionVolumes,
+		EJWeatherShelterChannel Channel = EJWeatherShelterChannel::Any) const;
 
 protected:
+	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void OnUnregister() override;
 
 private:
+	bool ShouldAutoRegisterOwner() const;
+	void RegisterWithWeatherSubsystem();
+	void UnregisterFromWeatherSubsystem();
 	void CleanupOcclusionCapture();
 	void SyncHiddenActors();
 

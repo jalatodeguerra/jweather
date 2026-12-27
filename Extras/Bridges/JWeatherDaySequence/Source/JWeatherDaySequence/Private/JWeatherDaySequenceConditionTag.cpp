@@ -18,16 +18,13 @@ bool UJWeatherDaySequenceConditionTag::Evaluate_Implementation() const
 		return false;
 	}
 
-	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return false;
-	}
-
 	UJWeatherWorldSubsystem* WeatherSubsystem = CachedWeatherSubsystem.Get();
 	if (!WeatherSubsystem)
 	{
-		WeatherSubsystem = World->GetSubsystem<UJWeatherWorldSubsystem>();
+		if (UWorld* World = GetWorld())
+		{
+			WeatherSubsystem = World->GetSubsystem<UJWeatherWorldSubsystem>();
+		}
 	}
 
 	if (!WeatherSubsystem)
@@ -71,9 +68,10 @@ void UJWeatherDaySequenceConditionTag::SetupOnConditionValueChanged_Implementati
 	if (UJWeatherWorldSubsystem* WeatherSubsystem = World->GetSubsystem<UJWeatherWorldSubsystem>())
 	{
 		CachedWeatherSubsystem = WeatherSubsystem;
-		WeatherSubsystem->OnWeatherPresetChanged.AddUniqueDynamic(
+		WeatherStateUpdatedHandle = WeatherSubsystem->OnWeatherStateUpdatedNative.AddUObject(
 			this,
-			&UJWeatherDaySequenceConditionTag::HandleWeatherPresetChanged);
+			&UJWeatherDaySequenceConditionTag::HandleWeatherStateUpdated);
+		LastEvaluatedResult = Evaluate_Implementation();
 	}
 }
 
@@ -83,10 +81,16 @@ void UJWeatherDaySequenceConditionTag::BeginDestroy()
 	Super::BeginDestroy();
 }
 
-void UJWeatherDaySequenceConditionTag::HandleWeatherPresetChanged(UJWeatherPreset* NewPreset) const
+void UJWeatherDaySequenceConditionTag::HandleWeatherStateUpdated(const FJWeatherState& ResolvedState) const
 {
-	(void)NewPreset;
-	BroadcastOnConditionValueChanged();
+	(void)ResolvedState;
+
+	const bool bNewResult = Evaluate_Implementation();
+	if (!LastEvaluatedResult.IsSet() || LastEvaluatedResult.GetValue() != bNewResult)
+	{
+		LastEvaluatedResult = bNewResult;
+		BroadcastOnConditionValueChanged();
+	}
 }
 
 void UJWeatherDaySequenceConditionTag::HandleWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources) const
@@ -94,7 +98,16 @@ void UJWeatherDaySequenceConditionTag::HandleWorldCleanup(UWorld* World, bool bS
 	(void)bSessionEnded;
 	(void)bCleanupResources;
 
-	if (!World || World == GetWorld())
+	UWorld* TargetWorld = GetWorld();
+	if (!TargetWorld)
+	{
+		if (const UJWeatherWorldSubsystem* WeatherSubsystem = CachedWeatherSubsystem.Get())
+		{
+			TargetWorld = WeatherSubsystem->GetWorld();
+		}
+	}
+
+	if (!World || World == TargetWorld)
 	{
 		CleanupBindings();
 	}
@@ -104,11 +117,14 @@ void UJWeatherDaySequenceConditionTag::CleanupBindings() const
 {
 	if (UJWeatherWorldSubsystem* WeatherSubsystem = CachedWeatherSubsystem.Get())
 	{
-		WeatherSubsystem->OnWeatherPresetChanged.RemoveDynamic(
-			this,
-			&UJWeatherDaySequenceConditionTag::HandleWeatherPresetChanged);
+		if (WeatherStateUpdatedHandle.IsValid())
+		{
+			WeatherSubsystem->OnWeatherStateUpdatedNative.Remove(WeatherStateUpdatedHandle);
+		}
 	}
+	WeatherStateUpdatedHandle.Reset();
 	CachedWeatherSubsystem.Reset();
+	LastEvaluatedResult.Reset();
 
 	if (WorldCleanupHandle.IsValid())
 	{

@@ -57,7 +57,7 @@ private:
 	void UnbindFromCelestialVaultActor(bool bRestoreLights);
 	void HandleDaySequenceActorSet(ADaySequenceActor* NewActor);
 	void HandleDaySequenceUpdate();
-	void ApplyPostUpdateAttenuation(bool bForceCaptureBaseMoonIntensity);
+	void ApplyPostUpdateAttenuation(bool bForceCaptureBaselines);
 	void RestoreActorLightDefaults();
 
 	TWeakObjectPtr<ACelestialVaultDaySequenceActor> BoundCelestialVaultActor;
@@ -67,11 +67,18 @@ private:
 
 	FLinearColor CachedBaseSunColor = FLinearColor::White;
 	FLinearColor CachedBaseMoonColor = FLinearColor::White;
+	FLinearColor LastWrittenSunColor = FLinearColor::White;
+	FLinearColor LastWrittenMoonColor = FLinearColor::White;
 	FLinearColor CachedAtmosphereTint = FLinearColor::White;
+	float CachedBaseSunIntensity = 10.0f;
+	float LastWrittenSunIntensity = -1.0f;
 	float CachedBaseMoonIntensity = 0.1f;
 	float LastWrittenMoonIntensity = -1.0f;
 	float CachedSunIntensityMultiplier = 1.0f;
 	float CachedMoonIntensityMultiplier = 1.0f;
+	float RetryDiscoveryCooldown = 0.0f;
 	bool bHasCapturedBaseColors = false;
+	bool bHasLastWrittenSunColor = false;
+	bool bHasLastWrittenMoonColor = false;
 	bool bHasAppliedAttenuation = false;
 };

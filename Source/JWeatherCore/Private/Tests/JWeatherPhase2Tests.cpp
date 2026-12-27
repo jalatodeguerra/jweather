@@ -28,7 +28,8 @@ namespace JWeatherPhase2TestHelpers
 		float CloudCoverage,
 		float TemperatureCelsius)
 	{
-		UJWeatherPreset* Preset = NewObject<UJWeatherPreset>(GetTransientPackage(), FName(Name));
+		(void)Name;
+		UJWeatherPreset* Preset = NewObject<UJWeatherPreset>(GetTransientPackage());
 		if (!Preset)
 		{
 			return nullptr;
@@ -453,6 +454,10 @@ bool FJWeatherReplicationStormCellArrayTest::RunTest(const FString& Parameters)
 	UJWeatherPreset* StormPreset = JWeatherPhase2TestHelpers::MakeTestPreset(
 		TEXT("P2Test_RepStorm"), 0.9f, 0.0f, 20.0f, 1.0f, 11.0f);
 	TestNotNull(TEXT("StormPresetCreated"), StormPreset);
+	if (!StormPreset)
+	{
+		return false;
+	}
 
 	FJWeatherStormCell SourceCell;
 	SourceCell.CellId = 42;

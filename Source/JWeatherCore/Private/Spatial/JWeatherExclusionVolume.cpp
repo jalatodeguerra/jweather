@@ -25,6 +25,12 @@ void AJWeatherExclusionVolume::PostRegisterAllComponents()
 	}
 }
 
+void AJWeatherExclusionVolume::PostUnregisterAllComponents()
+{
+	UnregisterFromWeatherSubsystem();
+	Super::PostUnregisterAllComponents();
+}
+
 void AJWeatherExclusionVolume::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	UnregisterFromWeatherSubsystem();
@@ -51,9 +57,35 @@ void AJWeatherExclusionVolume::UnregisterFromWeatherSubsystem()
 	}
 }
 
+bool AJWeatherExclusionVolume::AppliesToShelterChannel(EJWeatherShelterChannel Channel) const
+{
+	switch (Channel)
+	{
+	case EJWeatherShelterChannel::Precipitation:
+		return bSuppressPrecipitation;
+	case EJWeatherShelterChannel::Wetness:
+		return bSuppressWetness;
+	case EJWeatherShelterChannel::Audio:
+		return bMuffleAudio;
+	case EJWeatherShelterChannel::Any:
+	default:
+		return bSuppressPrecipitation || bSuppressWetness || bMuffleAudio;
+	}
+}
+
+float AJWeatherExclusionVolume::ComputeShelterFactorForChannel(const FVector& WorldLocation, EJWeatherShelterChannel Channel) const
+{
+	if (!AppliesToShelterChannel(Channel))
+	{
+		return 0.0f;
+	}
+
+	return ComputeShelterFactorAtLocation(WorldLocation);
+}
+
 float AJWeatherExclusionVolume::ComputeShelterFactorAtLocation(const FVector& WorldLocation) const
 {
-	if (!bEnabled || ShelterStrength <= KINDA_SMALL_NUMBER)
+	if (!bEnabled || ShelterStrength <= KINDA_SMALL_NUMBER || !AppliesToShelterChannel(EJWeatherShelterChannel::Any))
 	{
 		return 0.0f;
 	}

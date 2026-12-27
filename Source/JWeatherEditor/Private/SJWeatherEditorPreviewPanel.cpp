@@ -20,6 +20,7 @@
 #include "Modules/JWeatherModule.h"
 #include "Modules/JWeatherPrecipitationFXModule.h"
 #include "Modules/JWeatherSkyAtmosphereModule.h"
+#include "ScopedTransaction.h"
 #include "Spatial/JWeatherStormCell.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
@@ -137,21 +138,20 @@ namespace JWeatherPreviewPanelInternal
 
 	static FText MoonPhaseToText(const float RawPhase)
 	{
-		const float Phase = FMath::Frac(RawPhase);
-		const float DistFromFull = FMath::Abs(Phase - 0.5f);
-		if (DistFromFull <= 0.0625f)
+		const float Phase = FMath::Clamp(RawPhase, 0.0f, 1.0f);
+		if (Phase >= 0.90f)
 		{
 			return LOCTEXT("MoonPhaseFull", "Full");
 		}
-		if (DistFromFull <= 0.1875f)
+		if (Phase >= 0.62f)
 		{
 			return LOCTEXT("MoonPhaseGibbous", "Gibbous");
 		}
-		if (DistFromFull <= 0.3125f)
+		if (Phase >= 0.38f)
 		{
 			return LOCTEXT("MoonPhaseHalf", "Half");
 		}
-		if (DistFromFull <= 0.4375f)
+		if (Phase >= 0.08f)
 		{
 			return LOCTEXT("MoonPhaseCrescent", "Crescent");
 		}
@@ -350,14 +350,12 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 			.ToolTipText(FText::Format(LOCTEXT("QuickTimeTip", "Jump Time of Day to {0}"), FText::FromString(LabelStr)))
 			.OnClicked_Lambda([this, TargetHours]() -> FReply
 			{
-				bool bIsPIE = false;
-				UWorld* World = ResolveTargetWorld(bIsPIE);
-				if (AJWeatherDefaultSkyRig* SkyRig = ResolveSkyRig(World))
-				{
-					SkyRig->SetTimeOfDayHours(TargetHours);
-					RequestViewportRedraw();
-				}
-				else
+				if (!ApplySkyRigChange(
+					LOCTEXT("QuickTimeTx", "JWeather Quick Time of Day"),
+					[TargetHours](AJWeatherDefaultSkyRig& SkyRig)
+					{
+						SkyRig.SetTimeOfDayHours(TargetHours);
+					}))
 				{
 					LastActionMessage = LOCTEXT("NoSkyRigQuickTime", "No AJWeatherDefaultSkyRig found in target world.");
 				}
@@ -414,14 +412,16 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 				.Padding(4.0f, 2.0f)
 				[
 					SNew(SCheckBox)
-					.IsChecked_Lambda([this]() -> ECheckBoxState
+					.IsChecked_Lambda([]() -> ECheckBoxState
 					{
-						const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem();
+						const UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+						const UJWeatherWorldSubsystem* Subsystem = EditorWorld ? EditorWorld->GetSubsystem<UJWeatherWorldSubsystem>() : nullptr;
 						return (Subsystem && Subsystem->IsEditorPreviewEnabled()) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 					})
 					.OnCheckStateChanged_Lambda([this](const ECheckBoxState NewState)
 					{
-						if (UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
+						UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+						if (UJWeatherWorldSubsystem* Subsystem = EditorWorld ? EditorWorld->GetSubsystem<UJWeatherWorldSubsystem>() : nullptr)
 						{
 							Subsystem->SetEditorPreviewEnabled(NewState == ECheckBoxState::Checked);
 							RequestViewportRedraw();
@@ -548,7 +548,7 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 					BuildSliderRow(
 						LOCTEXT("TimeOfDay", "Time of Day (h)"),
 						0.0f,
-						24.0f,
+						23.99f,
 						0.05f,
 						2,
 						TAttribute<float>::CreateLambda([this]() -> float
@@ -576,19 +576,17 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 						}),
 						[this](const float NewHours)
 						{
-							bool bIsPIE = false;
-							UWorld* World = ResolveTargetWorld(bIsPIE);
-							if (AJWeatherDefaultSkyRig* SkyRig = ResolveSkyRig(World))
-							{
-								SkyRig->SetTimeOfDayHours(NewHours);
-								RequestViewportRedraw();
-							}
-							else
+							if (!ApplySkyRigChange(
+								LOCTEXT("SetTimeOfDayTx", "JWeather Set Time of Day"),
+								[NewHours](AJWeatherDefaultSkyRig& SkyRig)
+								{
+									SkyRig.SetTimeOfDayHours(NewHours);
+								}))
 							{
 								LastActionMessage = LOCTEXT("NoSkyRig", "No AJWeatherDefaultSkyRig found in target world.");
 							}
 						},
-						LOCTEXT("TimeOfDayTip", "Scrub solar/lunar time of day on the active AJWeatherDefaultSkyRig (0..24h)."))
+						LOCTEXT("TimeOfDayTip", "Scrub solar/lunar time of day on the active AJWeatherDefaultSkyRig (0..23.99h)."))
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -617,14 +615,12 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 						}),
 						[this](const float NewDay)
 						{
-							bool bIsPIE = false;
-							UWorld* World = ResolveTargetWorld(bIsPIE);
-							if (AJWeatherDefaultSkyRig* SkyRig = ResolveSkyRig(World))
-							{
-								SkyRig->SetDayOfYear(FMath::RoundToInt(NewDay));
-								RequestViewportRedraw();
-							}
-							else
+							if (!ApplySkyRigChange(
+								LOCTEXT("SetDayOfYearTx", "JWeather Set Day of Year"),
+								[NewDay](AJWeatherDefaultSkyRig& SkyRig)
+								{
+									SkyRig.SetDayOfYear(FMath::RoundToInt(NewDay));
+								}))
 							{
 								LastActionMessage = LOCTEXT("NoSkyRigSeason", "No AJWeatherDefaultSkyRig found in target world.");
 							}
@@ -670,23 +666,21 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 							{
 								return SkyRig->GetEffectiveMoonPhase();
 							}
-							return 0.5f;
+							return 1.0f;
 						}),
 						[this](const float NewPhase)
 						{
-							bool bIsPIE = false;
-							UWorld* World = ResolveTargetWorld(bIsPIE);
-							if (AJWeatherDefaultSkyRig* SkyRig = ResolveSkyRig(World))
-							{
-								SkyRig->SetMoonPhase(FMath::Clamp(NewPhase, 0.0f, 1.0f));
-								RequestViewportRedraw();
-							}
-							else
+							if (!ApplySkyRigChange(
+								LOCTEXT("SetMoonPhaseTx", "JWeather Set Moon Phase"),
+								[NewPhase](AJWeatherDefaultSkyRig& SkyRig)
+								{
+									SkyRig.SetMoonPhase(FMath::Clamp(NewPhase, 0.0f, 1.0f));
+								}))
 							{
 								LastActionMessage = LOCTEXT("NoSkyRigMoonPhase", "No AJWeatherDefaultSkyRig found in target world.");
 							}
 						},
-						LOCTEXT("MoonPhaseTip", "Scrub lunar phase (0.0 = New, 0.25 = Half, 0.5 = Full, 0.75 = Half, 1.0 = New) on the active AJWeatherDefaultSkyRig."))
+						LOCTEXT("MoonPhaseTip", "Scrub lunar phase (0.0 = New, 0.5 = Half, 1.0 = Full) on the active AJWeatherDefaultSkyRig."))
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -1301,7 +1295,7 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 					BuildSliderRow(
 						LOCTEXT("FogDensity", "Fog Density"),
 						0.0f,
-						0.08f,
+						1.0f,
 						0.001f,
 						4,
 						TAttribute<float>::CreateLambda([this]() -> float
@@ -1319,10 +1313,11 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 						{
 							ApplyModifiedState([NewVal](FJWeatherState& State)
 							{
-								State.FindOrAddFragment<FJWeatherFogFragment>().FogDensity = FMath::Clamp(NewVal, 0.0f, 0.08f);
+								State.FindOrAddFragment<FJWeatherFogFragment>().FogDensity = FMath::Clamp(NewVal, 0.0f, 1.0f);
 							});
 						},
-						LOCTEXT("FogDensityTip", "Exponential height fog density (0..0.08)."))
+						LOCTEXT("FogDensityTip", "Exponential height fog density (0..1.0; slider range 0..0.08)."),
+						0.08f)
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -1533,9 +1528,9 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 					BuildSliderRow(
 						LOCTEXT("CelBands", "Cel Bands"),
 						0.0f,
-						8.0f,
-						0.5f,
-						1,
+						12.0f,
+						1.0f,
+						0,
 						TAttribute<float>::CreateLambda([this]() -> float
 						{
 							if (const UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem())
@@ -1551,10 +1546,10 @@ void SJWeatherEditorPreviewPanel::Construct(const FArguments& InArgs)
 						{
 							ApplyModifiedState([NewVal](FJWeatherState& State)
 							{
-								State.FindOrAddFragment<FJWeatherStylizedFragment>().CelShadingBands = FMath::Clamp(NewVal, 0.0f, 8.0f);
+								State.FindOrAddFragment<FJWeatherStylizedFragment>().CelShadingBands = FMath::RoundToFloat(FMath::Clamp(NewVal, 0.0f, 12.0f));
 							});
 						},
-						LOCTEXT("CelBandsTip", "Cel shading band count (0 = smooth painterly, 2..8 = stepped toon)."))
+						LOCTEXT("CelBandsTip", "Cel shading band count (0 = smooth painterly, 2..12 = stepped toon)."))
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -1943,6 +1938,56 @@ void SJWeatherEditorPreviewPanel::RequestViewportRedraw() const
 	}
 }
 
+void SJWeatherEditorPreviewPanel::FlushModulesImmediate(UJWeatherWorldSubsystem* Subsystem) const
+{
+	if (!Subsystem)
+	{
+		return;
+	}
+
+	const FJWeatherState& CurrentState = Subsystem->GetCurrentGlobalWeather();
+	TArray<TObjectPtr<UJWeatherModule>, TInlineAllocator<16>> ModulesSnapshot;
+	ModulesSnapshot.Append(Subsystem->GetModules());
+	FEditorScriptExecutionGuard ScriptGuard;
+	for (const TObjectPtr<UJWeatherModule>& Module : ModulesSnapshot)
+	{
+		if (IsValid(Module) && Module->bEnabled)
+		{
+			Module->ApplyWeatherState(CurrentState, 0.0f);
+		}
+	}
+}
+
+bool SJWeatherEditorPreviewPanel::ApplySkyRigChange(
+	const FText& TransactionLabel,
+	const TFunctionRef<void(AJWeatherDefaultSkyRig&)>& Mutator)
+{
+	bool bIsPIE = false;
+	UWorld* World = ResolveTargetWorld(bIsPIE);
+	AJWeatherDefaultSkyRig* SkyRig = ResolveSkyRig(World);
+	if (!SkyRig)
+	{
+		return false;
+	}
+
+	TOptional<FScopedTransaction> Transaction;
+	if (!bIsPIE)
+	{
+		Transaction.Emplace(TransactionLabel);
+		SkyRig->Modify();
+	}
+
+	Mutator(*SkyRig);
+
+	if (UJWeatherWorldSubsystem* Subsystem = World ? World->GetSubsystem<UJWeatherWorldSubsystem>() : nullptr)
+	{
+		FlushModulesImmediate(Subsystem);
+	}
+
+	RequestViewportRedraw();
+	return true;
+}
+
 void SJWeatherEditorPreviewPanel::ApplyPresetByPath(const FString& AssetObjectPath, const FString& DisplayLabel, const float SuggestedTimeOfDayHours)
 {
 	UJWeatherWorldSubsystem* Subsystem = ResolveSubsystem();
@@ -1961,39 +2006,25 @@ void SJWeatherEditorPreviewPanel::ApplyPresetByPath(const FString& AssetObjectPa
 		return;
 	}
 
-	if (UJWeatherManualDriver* ManualDriver = Cast<UJWeatherManualDriver>(Subsystem->GetActiveDriver()))
-	{
-		ManualDriver->SetTargetPreset(Preset, TransitionDurationSeconds);
-	}
-	else if (Subsystem->GetActiveDriver() != nullptr)
-	{
-		Subsystem->SetActiveDriver(nullptr);
-	}
-
+	// Delegate cleanly to Subsystem::SetWeatherPreset so both ManualDriver and TransitionGraphDriver
+	// handle the preset transition without being destroyed.
 	Subsystem->SetWeatherPreset(Preset, TransitionDurationSeconds);
 
 	bool bUpdatedTimeOfDay = false;
 	if (SuggestedTimeOfDayHours >= 0.0f)
 	{
-		bool bIsPIE = false;
-		if (AJWeatherDefaultSkyRig* SkyRig = ResolveSkyRig(ResolveTargetWorld(bIsPIE)))
-		{
-			SkyRig->SetTimeOfDayHours(SuggestedTimeOfDayHours);
-			bUpdatedTimeOfDay = true;
-		}
+		bUpdatedTimeOfDay = ApplySkyRigChange(
+			LOCTEXT("ApplyPresetTimeOfDayTx", "JWeather Set Preset Time of Day"),
+			[SuggestedTimeOfDayHours](AJWeatherDefaultSkyRig& SkyRig)
+			{
+				SkyRig.SetTimeOfDayHours(SuggestedTimeOfDayHours);
+			});
 	}
 
 	// Push immediately when instant scrubbing so the viewport reflects the change without waiting for a tick.
-	if (TransitionDurationSeconds <= 0.0f)
+	if (TransitionDurationSeconds <= 0.0f && !bUpdatedTimeOfDay)
 	{
-		const FJWeatherState& CurrentState = Subsystem->GetCurrentGlobalWeather();
-		for (const TObjectPtr<UJWeatherModule>& Module : Subsystem->GetModules())
-		{
-			if (IsValid(Module) && Module->bEnabled)
-			{
-				Module->ApplyWeatherState(CurrentState, 0.0f);
-			}
-		}
+		FlushModulesImmediate(Subsystem);
 	}
 
 	RequestViewportRedraw();
@@ -2025,25 +2056,10 @@ void SJWeatherEditorPreviewPanel::ApplyModifiedState(const TFunctionRef<void(FJW
 	FJWeatherState UpdatedState = Subsystem->GetCurrentGlobalWeather();
 	Mutator(UpdatedState);
 
-	if (UJWeatherManualDriver* ManualDriver = Cast<UJWeatherManualDriver>(Subsystem->GetActiveDriver()))
-	{
-		ManualDriver->SetWeatherStateImmediate(UpdatedState);
-	}
-	else if (Subsystem->GetActiveDriver() != nullptr)
-	{
-		Subsystem->SetActiveDriver(nullptr);
-	}
-
+	// Delegate cleanly to Subsystem::SetWeatherStateImmediate so active drivers stay intact
+	// and sync their state instead of being torn down.
 	Subsystem->SetWeatherStateImmediate(UpdatedState);
-
-	for (const TObjectPtr<UJWeatherModule>& Module : Subsystem->GetModules())
-	{
-		if (IsValid(Module) && Module->bEnabled)
-		{
-			Module->ApplyWeatherState(UpdatedState, 0.0f);
-		}
-	}
-
+	FlushModulesImmediate(Subsystem);
 	RequestViewportRedraw();
 }
 
@@ -2243,8 +2259,10 @@ TSharedRef<SWidget> SJWeatherEditorPreviewPanel::BuildSliderRow(
 	const int32 MaxFractionalDigits,
 	TAttribute<float> ValueAttribute,
 	TFunction<void(float)> OnChanged,
-	const FText& ToolTipText) const
+	const FText& ToolTipText,
+	const float MaxSliderValue) const
 {
+	const float ResolvedMaxSlider = (MaxSliderValue >= MinValue) ? MaxSliderValue : MaxValue;
 	return SNew(SHorizontalBox)
 		.ToolTipText(ToolTipText)
 		+ SHorizontalBox::Slot()
@@ -2265,7 +2283,7 @@ TSharedRef<SWidget> SJWeatherEditorPreviewPanel::BuildSliderRow(
 			.MinValue(MinValue)
 			.MaxValue(MaxValue)
 			.MinSliderValue(MinValue)
-			.MaxSliderValue(MaxValue)
+			.MaxSliderValue(ResolvedMaxSlider)
 			.Delta(Delta)
 			.MinFractionalDigits(FMath::Min(MaxFractionalDigits, 2))
 			.MaxFractionalDigits(MaxFractionalDigits)

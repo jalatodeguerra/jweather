@@ -64,6 +64,8 @@ namespace FJWeatherMPCParams
 	static const FName JW_CloudShapeWarp(TEXT("JW_CloudShapeWarp"));
 	static const FName JW_AnvilStormWeight(TEXT("JW_AnvilStormWeight"));
 	static const FName JW_LenticularWeight(TEXT("JW_LenticularWeight"));
+	static const FName JW_MoonPhase(TEXT("JW_MoonPhase"));
+	static const FName JW_NightFactor(TEXT("JW_NightFactor"));
 
 	// Vectors
 	static const FName JW_WindDirection(TEXT("JW_WindDirection"));
@@ -77,7 +79,11 @@ namespace FJWeatherMPCParams
 	static const FName JW_CloudLitColor(TEXT("JW_CloudLitColor"));
 	static const FName JW_CloudShadowColor(TEXT("JW_CloudShadowColor"));
 	static const FName JW_SunDirection(TEXT("JW_SunDirection"));
+	static const FName JW_MoonDirection(TEXT("JW_MoonDirection"));
+	static const FName JW_MoonColor(TEXT("JW_MoonColor"));
 }
+
+class UMaterialParameterCollectionInstance;
 
 /**
  * Output module that pushes resolved weather state parameters to the per-world
@@ -102,5 +108,14 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Surface")
 	UMaterialParameterCollection* ResolveTargetMPC() const;
 
+	virtual void DeinitializeModule_Implementation() override;
 	virtual void ApplyWeatherState_Implementation(const FJWeatherState& ResolvedState, float DeltaTime) override;
+
+private:
+	UMaterialParameterCollectionInstance* ResolveMPCInstance(const UWorld* World);
+
+	mutable TWeakObjectPtr<UMaterialParameterCollection> CachedMPCAsset;
+	mutable FSoftObjectPath CachedMPCPath;
+	mutable FSoftObjectPath FailedMPCPath;
+	TWeakObjectPtr<UMaterialParameterCollectionInstance> CachedMPCInstance;
 };

@@ -7,8 +7,10 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Pawn.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Spatial/JWeatherExclusionVolume.h"
+#include "Subsystem/JWeatherWorldSubsystem.h"
 #include "JWeatherLog.h"
 
 UJWeatherOcclusionComponent::UJWeatherOcclusionComponent()
@@ -23,11 +25,17 @@ void UJWeatherOcclusionComponent::InitializeOcclusionCapture()
 		return;
 	}
 
+	const UWorld* World = GetWorld();
+	if (World && World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
 	const int32 ClampedResolution = FMath::Clamp(CaptureResolution, 64, 2048);
 
-	if (OcclusionRenderTarget == nullptr)
+	if (!IsValid(OcclusionRenderTarget))
 	{
-		OcclusionRenderTarget = NewObject<UTextureRenderTarget2D>(this, TEXT("JWeatherOcclusionRT"), RF_Transient);
+		OcclusionRenderTarget = NewObject<UTextureRenderTarget2D>(this, NAME_None, RF_Transient);
 	}
 
 	if (OcclusionRenderTarget != nullptr)
@@ -49,9 +57,9 @@ void UJWeatherOcclusionComponent::InitializeOcclusionCapture()
 		return;
 	}
 
-	if (CaptureComponent == nullptr)
+	if (!IsValid(CaptureComponent))
 	{
-		CaptureComponent = NewObject<USceneCaptureComponent2D>(Owner, TEXT("JWeatherOcclusionCapture"), RF_Transient);
+		CaptureComponent = NewObject<USceneCaptureComponent2D>(Owner, NAME_None, RF_Transient);
 	}
 
 	if (CaptureComponent == nullptr)
@@ -131,17 +139,25 @@ void UJWeatherOcclusionComponent::InitializeOcclusionCapture()
 
 void UJWeatherOcclusionComponent::UpdateFocusLocation(const FVector& FocusLocation)
 {
-	if (!bEnableGpuDepthCapture || CaptureComponent == nullptr)
+	if (!bEnableGpuDepthCapture || !IsValid(CaptureComponent))
+	{
+		return;
+	}
+
+	const UWorld* World = GetWorld();
+	if (World && World->GetNetMode() == NM_DedicatedServer)
 	{
 		return;
 	}
 
 	const int32 ClampedResolution = FMath::Max(1, CaptureResolution);
-	const double TexelSize = static_cast<double>(CaptureOrthoWidth) / static_cast<double>(ClampedResolution);
+	const double TexelSize = static_cast<double>(FMath::Max(1.0f, CaptureOrthoWidth)) / static_cast<double>(ClampedResolution);
+	const double ZSnapStep = static_cast<double>(FMath::Max(1.0f, CaptureZSnapStep));
 
 	const double SnappedX = FMath::GridSnap(FocusLocation.X, TexelSize);
 	const double SnappedY = FMath::GridSnap(FocusLocation.Y, TexelSize);
-	const FVector SnappedOrigin(SnappedX, SnappedY, FocusLocation.Z + static_cast<double>(CaptureHeightOffset));
+	const double SnappedZ = FMath::GridSnap(FocusLocation.Z, ZSnapStep) + static_cast<double>(CaptureHeightOffset);
+	const FVector SnappedOrigin(SnappedX, SnappedY, SnappedZ);
 
 	const bool bLocationChanged = !bHasCapturedOnce || !SnappedOrigin.Equals(LastSnappedCaptureOrigin, KINDA_SMALL_NUMBER);
 	if (!bLocationChanged && !bDirtyCapture)
@@ -166,6 +182,10 @@ void UJWeatherOcclusionComponent::AddIgnoredActor(AActor* Actor)
 		return;
 	}
 
+	IgnoredActors.RemoveAll([](const TWeakObjectPtr<AActor>& Entry)
+	{
+		return !Entry.IsValid();
+	});
 	IgnoredActors.AddUnique(Actor);
 	SyncHiddenActors();
 }
@@ -188,10 +208,11 @@ void UJWeatherOcclusionComponent::ForceRecapture()
 {
 	bDirtyCapture = true;
 
-	if (bEnableGpuDepthCapture && CaptureComponent != nullptr && CaptureComponent->IsRegistered())
+	if (bEnableGpuDepthCapture && IsValid(CaptureComponent) && CaptureComponent->IsRegistered())
 	{
 		bDirtyCapture = false;
 		SyncHiddenActors();
+		CaptureComponent->OrthoWidth = CaptureOrthoWidth;
 		CaptureComponent->CaptureSceneDeferred();
 	}
 }
@@ -208,7 +229,8 @@ FVector UJWeatherOcclusionComponent::GetLastSnappedCaptureOrigin() const
 
 float UJWeatherOcclusionComponent::ComputeCpuShelterFactor(
 	const FVector& Location,
-	const TArray<TWeakObjectPtr<AJWeatherExclusionVolume>>& ExclusionVolumes) const
+	const TArray<TWeakObjectPtr<AJWeatherExclusionVolume>>& ExclusionVolumes,
+	EJWeatherShelterChannel Channel) const
 {
 	float Shelter = 0.0f;
 
@@ -216,7 +238,7 @@ float UJWeatherOcclusionComponent::ComputeCpuShelterFactor(
 	{
 		if (const AJWeatherExclusionVolume* Volume = ExclusionVolume.Get())
 		{
-			Shelter = FMath::Max(Shelter, Volume->ComputeShelterFactorAtLocation(Location));
+			Shelter = FMath::Max(Shelter, Volume->ComputeShelterFactorForChannel(Location, Channel));
 			if (Shelter >= 1.0f)
 			{
 				return 1.0f;
@@ -232,6 +254,15 @@ float UJWeatherOcclusionComponent::ComputeCpuShelterFactor(
 			if (const AActor* Owner = GetOwner())
 			{
 				QueryParams.AddIgnoredActor(Owner);
+				TArray<AActor*> AttachedActors;
+				Owner->GetAttachedActors(AttachedActors, true, true);
+				for (const AActor* Attached : AttachedActors)
+				{
+					if (IsValid(Attached))
+					{
+						QueryParams.AddIgnoredActor(Attached);
+					}
+				}
 			}
 
 			for (const TWeakObjectPtr<AActor>& IgnoredActor : IgnoredActors)
@@ -254,26 +285,99 @@ float UJWeatherOcclusionComponent::ComputeCpuShelterFactor(
 	return FMath::Clamp(Shelter, 0.0f, 1.0f);
 }
 
+void UJWeatherOcclusionComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (bAutoRegisterWithSubsystem && ShouldAutoRegisterOwner())
+	{
+		if (bEnableGpuDepthCapture)
+		{
+			InitializeOcclusionCapture();
+		}
+		RegisterWithWeatherSubsystem();
+	}
+}
+
 void UJWeatherOcclusionComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	UnregisterFromWeatherSubsystem();
 	CleanupOcclusionCapture();
 	Super::EndPlay(EndPlayReason);
 }
 
 void UJWeatherOcclusionComponent::OnUnregister()
 {
+	UnregisterFromWeatherSubsystem();
 	CleanupOcclusionCapture();
 	Super::OnUnregister();
 }
 
+bool UJWeatherOcclusionComponent::ShouldAutoRegisterOwner() const
+{
+	if (HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+	{
+		return false;
+	}
+
+	const UWorld* World = GetWorld();
+	if (!World || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return false;
+	}
+
+	if (const APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+	{
+		return OwnerPawn->IsLocallyControlled();
+	}
+
+	return true;
+}
+
+void UJWeatherOcclusionComponent::RegisterWithWeatherSubsystem()
+{
+	if (UWorld* World = GetWorld())
+	{
+		if (UJWeatherWorldSubsystem* Subsystem = World->GetSubsystem<UJWeatherWorldSubsystem>())
+		{
+			Subsystem->RegisterOcclusionComponent(this);
+		}
+	}
+}
+
+void UJWeatherOcclusionComponent::UnregisterFromWeatherSubsystem()
+{
+	if (UWorld* World = GetWorld())
+	{
+		if (UJWeatherWorldSubsystem* Subsystem = World->GetSubsystem<UJWeatherWorldSubsystem>())
+		{
+			Subsystem->UnregisterOcclusionComponent(this);
+		}
+	}
+}
+
 void UJWeatherOcclusionComponent::SyncHiddenActors()
 {
-	if (CaptureComponent == nullptr)
+	if (!IsValid(CaptureComponent))
 	{
 		return;
 	}
 
 	CaptureComponent->HiddenActors.Reset();
+	if (AActor* Owner = GetOwner())
+	{
+		CaptureComponent->HiddenActors.AddUnique(Owner);
+		TArray<AActor*> AttachedActors;
+		Owner->GetAttachedActors(AttachedActors, true, true);
+		for (AActor* Attached : AttachedActors)
+		{
+			if (IsValid(Attached))
+			{
+				CaptureComponent->HiddenActors.AddUnique(Attached);
+			}
+		}
+	}
+
 	for (const TWeakObjectPtr<AActor>& IgnoredActor : IgnoredActors)
 	{
 		if (AActor* Actor = IgnoredActor.Get())
