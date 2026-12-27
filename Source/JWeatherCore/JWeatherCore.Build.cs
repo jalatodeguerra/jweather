@@ -26,7 +26,8 @@ public class JWeatherCore : ModuleRules
 			new string[]
 			{
 				"RenderCore",
-				"RHI"
+				"RHI",
+				"Projects"
 			}
 		);
 	}

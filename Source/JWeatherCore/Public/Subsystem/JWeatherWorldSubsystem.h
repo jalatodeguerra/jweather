@@ -62,6 +62,28 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Subsystem")
 	const FJWeatherState& GetCurrentGlobalWeather() const;
 
+	// Independent Sky Style, Render Mode & Per-Layer Cloud Stack controls
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	void SetSkyStyle(EJWeatherSkyStyle NewSkyStyle);
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Stylized")
+	EJWeatherSkyStyle GetSkyStyle() const;
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	void SetCloudRenderMode(EJWeatherCloudRenderMode NewRenderMode);
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Stylized")
+	EJWeatherCloudRenderMode GetCloudRenderMode() const;
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	void SetCloudLayerShape(int32 LayerIndex, EJWeatherCloudShape NewShape);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	void SetCloudLayerShader(int32 LayerIndex, EJWeatherCloudShader NewShader);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	void SetCloudLayerGenerationMethod(int32 LayerIndex, EJWeatherCloudGenerationMethod NewMethod);
+
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "JWeather|Subsystem")
 	FJWeatherState SampleWeatherAtLocation(const FVector& WorldLocation) const;
 

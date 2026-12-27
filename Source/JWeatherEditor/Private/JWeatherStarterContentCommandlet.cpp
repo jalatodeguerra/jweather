@@ -10,6 +10,7 @@
 #include "Editor.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureDefines.h"
+#include "Engine/VolumeTexture.h"
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"
 #include "HAL/FileManager.h"
@@ -22,8 +23,10 @@
 #include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
+#include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionClamp.h"
+#include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant.h"
@@ -47,15 +50,19 @@
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionSaturate.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSine.h"
+#include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
 #include "Materials/MaterialExpressionSkyAtmosphereViewLuminance.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureObject.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionTime.h"
 #include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
+#include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialParameterCollection.h"
@@ -112,6 +119,11 @@ namespace JWeatherStarterContentInternal
 		if (!Package)
 		{
 			return nullptr;
+		}
+
+		if (!Package->IsFullyLoaded())
+		{
+			Package->FullyLoad();
 		}
 
 		if (T* Existing = FindObject<T>(Package, *AssetName.ToString()))
@@ -320,12 +332,21 @@ namespace JWeatherStarterContentInternal
 		const TCHAR* Code,
 		TConstArrayView<FCustomPinArg> NamedInputs,
 		const int32 PosX,
-		const int32 PosY)
+		const int32 PosY,
+		TConstArrayView<const TCHAR*> IncludePaths = {})
 	{
 		UMaterialExpressionCustom* Expr = AddMaterialExpression<UMaterialExpressionCustom>(Material, PosX, PosY);
 		Expr->Description = Desc;
 		Expr->OutputType = OutputType;
 		Expr->Code = Code;
+		Expr->IncludeFilePaths.Reset();
+		for (const TCHAR* IncPath : IncludePaths)
+		{
+			if (IncPath && *IncPath)
+			{
+				Expr->IncludeFilePaths.Add(FString(IncPath));
+			}
+		}
 		Expr->Inputs.Reset();
 		for (const FCustomPinArg& Arg : NamedInputs)
 		{
@@ -343,9 +364,68 @@ namespace JWeatherStarterContentInternal
 		return Expr;
 	}
 
+	static UMaterialExpressionScalarParameter* AddScalarParameter(
+		UMaterial* Material,
+		const FName& ParameterName,
+		const float DefaultValue,
+		const int32 PosX,
+		const int32 PosY,
+		const FName& GroupName = NAME_None)
+	{
+		UMaterialExpressionScalarParameter* Param = AddMaterialExpression<UMaterialExpressionScalarParameter>(Material, PosX, PosY);
+		Param->ParameterName = ParameterName;
+		Param->DefaultValue = DefaultValue;
+		Param->Group = GroupName;
+		Param->ExpressionGUID = MakeDeterministicGuid(
+			FString::Printf(TEXT("JWeather.Mat.%s.ScalarParam.%s"), *Material->GetName(), *ParameterName.ToString()));
+		return Param;
+	}
+
+	static UMaterialExpressionTextureObjectParameter* AddTextureObjectParameter(
+		UMaterial* Material,
+		const FName& ParameterName,
+		UTexture2D* DefaultTexture,
+		const int32 PosX,
+		const int32 PosY,
+		const FName& GroupName = NAME_None)
+	{
+		UMaterialExpressionTextureObjectParameter* Param = AddMaterialExpression<UMaterialExpressionTextureObjectParameter>(Material, PosX, PosY);
+		Param->ParameterName = ParameterName;
+		Param->Group = GroupName;
+		Param->ExpressionGUID = MakeDeterministicGuid(
+			FString::Printf(TEXT("JWeather.Mat.%s.TexObjParam.%s"), *Material->GetName(), *ParameterName.ToString()));
+		Param->Texture = DefaultTexture;
+		if (DefaultTexture)
+		{
+			Param->SamplerType = DefaultTexture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
+#if WITH_EDITOR
+			Param->AutoSetSampleType();
+#endif
+		}
+		return Param;
+	}
+
 	static UMaterialExpressionTextureObject* AddTextureObject(
 		UMaterial* Material,
 		UTexture2D* Texture,
+		const int32 PosX,
+		const int32 PosY)
+	{
+		UMaterialExpressionTextureObject* TexObj = AddMaterialExpression<UMaterialExpressionTextureObject>(Material, PosX, PosY);
+		TexObj->Texture = Texture;
+		if (Texture)
+		{
+			TexObj->SamplerType = Texture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
+#if WITH_EDITOR
+			TexObj->AutoSetSampleType();
+#endif
+		}
+		return TexObj;
+	}
+
+	static UMaterialExpressionTextureObject* AddVolumeTextureObject(
+		UMaterial* Material,
+		UVolumeTexture* Texture,
 		const int32 PosX,
 		const int32 PosY)
 	{
@@ -635,6 +715,7 @@ namespace JWeatherStarterContentInternal
 		"float KeyDot = saturate(dot(D, KeyDir));\n"
 		"float Horizon = saturate(D.z * 5.0);\n"
 		"float Storminess = saturate(CloudLightAttenuation);\n"
+		"float StormCurve = smoothstep(0.05, 1.0, Storminess);\n"
 		"float Seed = clamp(CloudVariationSeed, 0.0, 100.0);\n"
 		"float RotAngle = Seed * 1.73205;\n"
 		"float CR = cos(RotAngle);\n"
@@ -683,11 +764,12 @@ namespace JWeatherStarterContentInternal
 		"float TowVal = saturate(TowOct1 * 0.70 + TowOct2 * 0.42 - 0.04);\n"
 		"float AnvVal = Texture2DSample(AnvilTex, AnvilTexSampler, AnvUV).r;\n"
 		"float CumVal = Texture2DSample(CumulusTex, CumulusTexSampler, CumUV).r;\n"
-		"float EffCov = saturate(CloudCoverage + Storminess * 0.20);\n"
+		"float EffCov = lerp(CloudCoverage, max(CloudCoverage, 0.92), StormCurve * 0.85);\n"
 		"float CovGate = saturate(EffCov * 20.0);\n"
 		"float Thresh = max(lerp(0.76, 0.14, EffCov), 0.12);\n"
 		"float MackThresh = max(lerp(0.76, 0.14, max(EffCov, saturate(MackerelWeight) * 0.55)), 0.12);\n"
-		"float EffAnvilW = saturate(AnvilStormWeight + Storminess * 0.28);\n"
+		"float EffStratusW = max(saturate(StratusWeight), StormCurve * 0.88);\n"
+		"float EffAnvilW = saturate(AnvilStormWeight + StormCurve * 0.35);\n"
 		"float EffAnvilCov = max(EffCov, EffAnvilW * 0.65);\n"
 		"float AnvilThresh = max(lerp(0.74, 0.14, EffAnvilCov), 0.12);\n"
 		"float AnvilGate = saturate(EffAnvilCov * 10.0);\n"
@@ -725,7 +807,7 @@ namespace JWeatherStarterContentInternal
 		"float3 MackRGB = lerp(ShadowCol, LitCol, lerp(0.28, 1.0, MackShade)) + RimCol * (SunFwd * 0.45 * RimBoost);\n"
 		"Premul = MackRGB * MackA + Premul * (1.0 - MackA);\n"
 		"OutA = MackA + OutA * (1.0 - MackA);\n"
-		"float StratA = smoothstep(Thresh - 0.28, Thresh + 0.30, StratVal) * saturate(StratusWeight) * Horizon * 0.84 * CovGate;\n"
+		"float StratA = smoothstep(Thresh - 0.28, Thresh + 0.30, StratVal) * EffStratusW * Horizon * 0.92 * CovGate;\n"
 		"float StratShade = pow(max(saturate(StratVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
 		"float3 StratRGB = lerp(ShadowCol * 0.82, LitCol * 0.90, StratShade) + RimCol * (SunFwd * 0.25 * RimBoost);\n"
 		"Premul = StratRGB * StratA + Premul * (1.0 - StratA);\n"
@@ -751,142 +833,194 @@ namespace JWeatherStarterContentInternal
 		"float3 FinalRGB = (OutA > 1e-4) ? (Premul / OutA) : float3(0.0, 0.0, 0.0);\n"
 		"return float4(FinalRGB, saturate(OutA));"
 	);
+#endif // WITH_EDITORONLY_DATA
 
-	static constexpr const TCHAR* GAnimeCloudsShadeHLSL = TEXT(
-		"float RayLen = length(Ray);\n"
-		"float3 D = (RayLen > 1e-5) ? (Ray / RayLen) : float3(0.0, 0.0, 1.0);\n"
+	static constexpr const TCHAR* GVolumetricCloudConservativeHLSL = TEXT(
+		"float Op = saturate(VolumetricOpacity);\n"
+		"if (Op <= 0.01) return float3(0.0, 0.0, 0.0);\n"
+		"float h = saturate(NormAlt);\n"
+		"if (h < 0.005 || h > 0.995) return float3(0.0, 0.0, 0.0);\n"
+		"float Storm = saturate(CloudLightAtten);\n"
+		"float StormCurve = smoothstep(0.05, 1.0, Storm);\n"
+		"float EffCov = lerp(saturate(CloudCoverage), max(saturate(CloudCoverage), 0.88), StormCurve * 0.82);\n"
+		"float MaxCov = max(max(EffCov, saturate(CirrusCoverage)), max(saturate(LenticularWeight), saturate(AnvilStormWeight + StormCurve * 0.35)));\n"
+		"if (MaxCov <= 0.01) return float3(0.0, 0.0, 0.0);\n"
+		"return float3(saturate(MaxCov + 0.35), 1.0, 0.0);"
+	);
+
+	static constexpr const TCHAR* GVolumetricCloudsHLSL = TEXT(
+		"Extinction = float3(0.0, 0.0, 0.0);\n"
+		"Emissive = float3(0.0, 0.0, 0.0);\n"
+		"float Op = saturate(VolumetricOpacity);\n"
+		"float h = saturate(NormAlt);\n"
+		"if (Op <= 0.005 || h <= 0.002 || h >= 0.998) return float3(1.0, 1.0, 1.0);\n"
+		"float Storm = saturate(CloudLightAtten);\n"
+		"float StormCurve = smoothstep(0.05, 1.0, Storm);\n"
+		"float EffCov = lerp(saturate(CloudCoverage), max(saturate(CloudCoverage), 0.88), StormCurve * 0.82);\n"
+		"float wCum = saturate(CumulusWeight);\n"
+		"float wTow = saturate(ToweringWeight);\n"
+		"float wAnv = saturate(AnvilStormWeight + StormCurve * 0.35);\n"
+		"float wMack = saturate(MackerelWeight);\n"
+		"float wCir = saturate(CirrusCoverage);\n"
+		"float wLent = saturate(LenticularWeight);\n"
+		"float wStr = max(saturate(StratusWeight), StormCurve * 0.85);\n"
+		"float maxCov = max(max(EffCov, wCir), max(wLent, wAnv));\n"
+		"if (maxCov <= 0.005) return float3(1.0, 1.0, 1.0);\n"
+		"if (wCum + wTow + wAnv + wMack + wCir + wLent + wStr < 0.01) { wCum = 1.0; }\n"
+		"float2 wRaw = WindDir.xy;\n"
+		"float wLen = length(wRaw);\n"
+		"float2 wDir = (wLen > 1e-4) ? (wRaw / wLen) : float2(1.0, 0.0);\n"
+		"float2 wPerp = float2(-wDir.y, wDir.x);\n"
+		"float Seed = clamp(CloudSeed, 0.0, 100.0);\n"
+		"float Ang = Seed * 1.73205;\n"
+		"float CR = cos(Ang);\n"
+		"float SR = sin(Ang);\n"
+		"float3 SeedOff = frac(float3(Seed * 0.137, Seed * 0.293, Seed * 0.419));\n"
+		"float InvScale = lerp(0.86, 1.16, frac(Seed * 0.371)) / clamp(CloudScale, 0.25, 4.0);\n"
+		"float3 pKm = WorldPos * 0.00001;\n"
+		"float2 pRot = float2(pKm.x * CR - pKm.y * SR, pKm.x * SR + pKm.y * CR) * InvScale;\n"
+		"float3 pBase = float3(pRot, pKm.z * InvScale) + float3(wDir * (WindDrift * 0.35), 0.0) + SeedOff * 12.0;\n"
+		"float3 warpSample = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, pBase * 0.035, 0).rgb - 0.5;\n"
+		"float warpAmt = saturate(CloudShapeWarp) * 3.2;\n"
+		"float3 p = pBase + float3(warpSample.xy * warpAmt, warpSample.z * warpAmt * 0.22);\n"
+		"float pAlong = dot(p.xy, wDir);\n"
+		"float pAcross = dot(p.xy, wPerp);\n"
+		"float dCum = 0.0;\n"
+		"if (wCum > 0.01)\n"
+		"{\n"
+		"    float hCum = smoothstep(0.05, 0.14, h) * (1.0 - smoothstep(0.38, 0.65, h));\n"
+		"    if (hCum > 0.001)\n"
+		"    {\n"
+		"        float4 sCum = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, p * 0.085, 0);\n"
+		"        float fbmCum = sCum.r * 0.62 + dot(sCum.gba, float3(0.55, 0.30, 0.15)) * 0.38;\n"
+		"        dCum = fbmCum * hCum;\n"
+		"    }\n"
+		"}\n"
+		"float dTow = 0.0;\n"
+		"if (wTow > 0.01)\n"
+		"{\n"
+		"    float hTow = smoothstep(0.05, 0.13, h) * (1.0 - smoothstep(0.76, 0.96, h));\n"
+		"    if (hTow > 0.001)\n"
+		"    {\n"
+		"        float4 sTow = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, float3(p.x, p.y, p.z * 0.45) * 0.068 + float3(0.31, 0.73, 0.19), 0);\n"
+		"        float fbmTow = sTow.r * 0.58 + dot(sTow.gba, float3(0.50, 0.32, 0.18)) * 0.42;\n"
+		"        dTow = fbmTow * hTow * 1.18;\n"
+		"    }\n"
+		"}\n"
+		"float hAnvMask = smoothstep(0.66, 0.76, h) * (1.0 - smoothstep(0.89, 0.97, h));\n"
+		"float dAnv = 0.0;\n"
+		"if (wAnv > 0.01 && hAnvMask > 0.001)\n"
+		"{\n"
+		"    float4 sAnv = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, float3(p.x, p.y, p.z * 0.95) * 0.048 + float3(0.61, 0.17, 0.43), 0);\n"
+		"    dAnv = (sAnv.r * 0.68 + sAnv.g * 0.32) * hAnvMask * 1.25;\n"
+		"}\n"
+		"float dMack = 0.0;\n"
+		"if (wMack > 0.01)\n"
+		"{\n"
+		"    float hMack = smoothstep(0.42, 0.50, h) * (1.0 - smoothstep(0.62, 0.72, h));\n"
+		"    if (hMack > 0.001)\n"
+		"    {\n"
+		"        float3 pMack = float3(pAlong * 0.85, pAcross * 1.65, p.z * 0.75) * 0.148 + float3(0.19, 0.53, 0.81);\n"
+		"        float4 sMack = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, pMack, 0);\n"
+		"        float ripple = 0.84 + 0.16 * sin(pAlong * 1.35 + sMack.g * 3.0);\n"
+		"        dMack = (sMack.r * 0.52 + sMack.g * 0.48) * hMack * ripple * 1.10;\n"
+		"    }\n"
+		"}\n"
+		"float hCirMask = smoothstep(0.75, 0.83, h) * (1.0 - smoothstep(0.92, 0.98, h));\n"
+		"float dCir = 0.0;\n"
+		"if (wCir > 0.01 && hCirMask > 0.001)\n"
+		"{\n"
+		"    float3 pCir = float3(pAlong * 0.55, pAcross * 3.0, p.z * 0.60) * 0.065 + float3(0.47, 0.29, 0.67);\n"
+		"    float4 sCir = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, pCir, 0);\n"
+		"    dCir = saturate(sCir.r * 0.75 + sCir.b * 0.35 - 0.12) * hCirMask * 0.95;\n"
+		"}\n"
+		"float hLentMask = smoothstep(0.47, 0.55, h) * (1.0 - smoothstep(0.75, 0.84, h));\n"
+		"float dLent = 0.0;\n"
+		"if (wLent > 0.01 && hLentMask > 0.001)\n"
+		"{\n"
+		"    float strata = 0.55 + 0.45 * sin((h - 0.48) * 34.0);\n"
+		"    float3 pLent = float3(pAlong * 0.55, pAcross * 0.92, p.z * 2.2) * 0.085 + float3(0.73, 0.37, 0.13);\n"
+		"    float4 sLent = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, pLent, 0);\n"
+		"    dLent = (sLent.r * 0.82 + sLent.g * 0.18) * hLentMask * strata * 1.15;\n"
+		"}\n"
+		"float dStr = 0.0;\n"
+		"if (wStr > 0.01)\n"
+		"{\n"
+		"    float hStr = smoothstep(0.06, 0.15, h) * (1.0 - smoothstep(0.28, 0.42, h));\n"
+		"    if (hStr > 0.001)\n"
+		"    {\n"
+		"        float4 sStr = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, float3(p.x, p.y, p.z * 0.75) * 0.044 + float3(0.11, 0.83, 0.37), 0);\n"
+		"        dStr = (sStr.r * 0.72 + sStr.g * 0.28) * hStr * 1.12;\n"
+		"    }\n"
+		"}\n"
+		"float baseField = max(max(dCum * wCum, dTow * wTow), dStr * wStr);\n"
+		"float midField = max(dMack * wMack, dLent * wLent);\n"
+		"float highField = max(dAnv * wAnv, dCir * wCir);\n"
+		"float shapeField = max(max(baseField, midField), highField);\n"
+		"if (shapeField <= 0.005) return float3(1.0, 1.0, 1.0);\n"
+		"float localBias = max(wCir * hCirMask * 0.24, max(wLent * hLentMask * 0.22, wAnv * hAnvMask * 0.28));\n"
+		"float thresh = max(lerp(0.64, 0.16, EffCov) - localBias, 0.14);\n"
+		"float baseDensity = saturate((shapeField - thresh) / max(1.0 - thresh, 0.05));\n"
+		"if (baseDensity <= 0.001) return float3(1.0, 1.0, 1.0);\n"
+		"float invSF = 1.0 / max(shapeField, 0.001);\n"
+		"float lentShare = saturate(dLent * wLent * invSF);\n"
+		"float cirShare = saturate(dCir * wCir * invSF);\n"
+		"float d = baseDensity;\n"
+		"if (ShadowDist <= 12000.0)\n"
+		"{\n"
+		"    float3 ero = Texture3DSampleLevel(ErosionTex, ErosionTexSampler, p * 0.36 + float3(0.0, 0.0, WindDrift * 0.08), 0).rgb;\n"
+		"    float eroVal = dot(ero, float3(0.58, 0.28, 0.14));\n"
+		"    float eroAmt = lerp(lerp(0.42, 0.10, lentShare), 0.22, cirShare);\n"
+		"    float eroCut = eroVal * eroAmt * (1.0 - baseDensity * 0.55);\n"
+		"    d = saturate((baseDensity - eroCut) / max(1.0 - eroCut, 0.15));\n"
+		"}\n"
+		"float Stylized = saturate(StylizedBlend);\n"
+		"float crisp = Stylized * saturate(CloudEdgeCrispness);\n"
+		"d = smoothstep(lerp(0.0, 0.16, crisp), lerp(1.0, 0.42, crisp), d);\n"
+		"d = saturate(d * (1.0 + Storm * 0.75));\n"
+		"float extScale = lerp(0.004, 0.038, saturate(CloudDensity)) * Op;\n"
+		"float extScalar = d * extScale;\n"
+		"Extinction = float3(extScalar, extScalar, extScalar);\n"
+		"if (d <= 0.001 || ShadowDist > 0.5) return CloudTint;\n"
 		"float SLen = length(SunDir);\n"
 		"float3 S = (SLen > 1e-4) ? (SunDir / SLen) : float3(0.0, 0.5, 0.866);\n"
 		"float MLen = length(MoonDir);\n"
 		"float3 M = (MLen > 1e-4) ? (MoonDir / MLen) : float3(0.0, 0.0, 1.0);\n"
 		"float Night = saturate(NightFactor);\n"
-		"float3 KeyBlend = lerp(S, M, Night);\n"
-		"float KeyLen = length(KeyBlend);\n"
-		"float3 KeyDir = (KeyLen > 1e-4) ? (KeyBlend / KeyLen) : ((Night > 0.5) ? M : S);\n"
-		"float KeyDot = saturate(dot(D, KeyDir));\n"
-		"float Horizon = saturate(D.z * 5.2);\n"
-		"float Storminess = saturate(CloudLightAttenuation);\n"
-		"float Seed = clamp(CloudVariationSeed, 0.0, 100.0);\n"
-		"float RotAngle = Seed * 1.73205;\n"
-		"float CR = cos(RotAngle);\n"
-		"float SR = sin(RotAngle);\n"
-		"float SeedScale = lerp(0.85, 1.18, frac(Seed * 0.4173));\n"
-		"float InvScale = SeedScale / max(CloudScale, 0.25);\n"
-		"float WarpAmt = saturate(CloudShapeWarp);\n"
-		"float2 BaseP = D.xy / max(D.z, 0.14);\n"
-		"float2 RotBase = float2(BaseP.x * CR - BaseP.y * SR, BaseP.x * SR + BaseP.y * CR);\n"
-		"float2 WP = RotBase * (0.42 * InvScale) + float2(CloudDrift * 0.0022, -CloudDrift * 0.0014) + frac(Seed * float2(0.191, 0.353));\n"
-		"float2 WarpVec = float2(0.0, 0.0);\n"
-		"float WAmp = 0.52;\n"
-		"[unroll]\n"
-		"for (int wi = 0; wi < 3; wi++)\n"
-		"{\n"
-		"    float2 WQ = WP + WarpVec * 0.45;\n"
-		"    float WNx = sin(WQ.x * 2.13 + sin(WQ.y * 1.87 + 0.6)) * cos(WQ.y * 2.29 - WQ.x * 1.41);\n"
-		"    float WNy = cos(WQ.y * 2.07 + sin(WQ.x * 1.93 - 0.9)) * sin(WQ.x * 2.31 + WQ.y * 1.53);\n"
-		"    WarpVec += float2(WNx, WNy) * WAmp;\n"
-		"    WP = float2(WP.x * 1.62 - WP.y * 1.24, WP.x * 1.24 + WP.y * 1.62) + float2(1.73, -2.41);\n"
-		"    WAmp *= 0.50;\n"
-		"}\n"
-		"float2 DomainWarp = WarpVec * (WarpAmt * 0.28);\n"
-		"float2 TowP = (D.xy * 0.92) / max(D.z + 0.08 * (1.0 - saturate(D.z)), 0.16);\n"
-		"float2 RotTow = float2(TowP.x * CR - TowP.y * SR, TowP.x * SR + TowP.y * CR);\n"
-		"float2 MackP = D.xy / max(D.z, 0.15);\n"
-		"float2 RotMack = float2(MackP.x * CR - MackP.y * SR, MackP.x * SR + MackP.y * CR);\n"
-		"float2 StratP = D.xy / max(D.z, 0.12);\n"
-		"float2 RotStrat = float2(StratP.x * CR - StratP.y * SR, StratP.x * SR + StratP.y * CR);\n"
-		"float2 AnvP = D.xy / max(D.z + 0.06 * (1.0 - saturate(D.z)), 0.16);\n"
-		"float2 RotAnv = float2(AnvP.x * CR - AnvP.y * SR, AnvP.x * SR + AnvP.y * CR);\n"
-		"float2 CumUV = RotBase * (0.28 * InvScale) + DomainWarp + float2(CloudDrift * 0.011, CloudDrift * 0.0042) + frac(Seed * float2(0.137, 0.293));\n"
-		"float2 TowUV1 = RotTow * (0.15 * InvScale) + DomainWarp * 1.15 + float2(CloudDrift * 0.0075, CloudDrift * 0.0028) + float2(0.37, 0.61) + frac(Seed * float2(0.271, 0.193));\n"
-		"float2 TowUV2 = float2(TowUV1.x * 1.66 - TowUV1.y * 1.27, TowUV1.x * 1.27 + TowUV1.y * 1.66) + float2(0.19, 0.47) - DomainWarp * 0.45;\n"
-		"float2 MackUV = RotMack * (0.38 * InvScale) + DomainWarp * 0.85 + float2(CloudDrift * 0.0085, -CloudDrift * 0.0032) + float2(0.23, 0.71) + frac(Seed * float2(0.419, 0.163));\n"
-		"float2 CirUV = float2(RotBase.x * 0.62, RotBase.y * 1.32) * (0.19 * InvScale) + DomainWarp * 0.90 + float2(CloudDrift * 0.0055, CloudDrift * 0.0018) + frac(Seed * float2(0.311, 0.487));\n"
-		"float2 StratUV = RotStrat * (0.09 * InvScale) + DomainWarp * 0.75 + float2(CloudDrift * 0.0045, CloudDrift * 0.0016) + float2(0.51, 0.19) + frac(Seed * float2(0.523, 0.109));\n"
-		"float2 AnvUV = RotAnv * (0.14 * InvScale) + DomainWarp * 0.72 + float2(CloudDrift * 0.0062, CloudDrift * 0.0022) + float2(0.17, 0.43) + frac(Seed * float2(0.613, 0.379));\n"
-		"float2 LentUV = float2(RotBase.x * 0.72, RotBase.y * 1.15) * (0.20 * InvScale) + DomainWarp * 0.38 + float2(CloudDrift * 0.0048, -CloudDrift * 0.0015) + float2(0.63, 0.29) + frac(Seed * float2(0.733, 0.227));\n"
-		"float CirVal = Texture2DSample(CirrusTex, CirrusTexSampler, CirUV).r;\n"
-		"float LentVal = Texture2DSample(LenticularTex, LenticularTexSampler, LentUV).r;\n"
-		"float MackVal = Texture2DSample(CirrusTex, CirrusTexSampler, MackUV).r;\n"
-		"float StratVal = Texture2DSample(CumulusTex, CumulusTexSampler, StratUV).r;\n"
-		"float TowOct1 = Texture2DSample(CumulusTex, CumulusTexSampler, TowUV1).r;\n"
-		"float TowOct2 = Texture2DSample(CumulusTex, CumulusTexSampler, TowUV2).r;\n"
-		"float TowVal = saturate(TowOct1 * 0.70 + TowOct2 * 0.42 - 0.04);\n"
-		"float AnvVal = Texture2DSample(AnvilTex, AnvilTexSampler, AnvUV).r;\n"
-		"float CumVal = Texture2DSample(CumulusTex, CumulusTexSampler, CumUV).r;\n"
-		"float EffCov = saturate(CloudCoverage + Storminess * 0.20);\n"
-		"float CovGate = saturate(EffCov * 20.0);\n"
-		"float Thresh = max(lerp(0.76, 0.14, EffCov), 0.12);\n"
-		"float MackThresh = max(lerp(0.76, 0.14, max(EffCov, saturate(MackerelWeight) * 0.55)), 0.12);\n"
-		"float EffAnvilW = saturate(AnvilStormWeight + Storminess * 0.28);\n"
-		"float EffAnvilCov = max(EffCov, EffAnvilW * 0.65);\n"
-		"float AnvilThresh = max(lerp(0.74, 0.14, EffAnvilCov), 0.12);\n"
-		"float AnvilGate = saturate(EffAnvilCov * 10.0);\n"
-		"float ContrastPow = lerp(1.0, 1.45, Storminess);\n"
-		"float RimBoost = 1.0 + Storminess * 0.55;\n"
-		"float HalfW = lerp(0.24, 0.035, saturate(Crispness));\n"
-		"float NightScale = lerp(1.0, max(NightCloudVis, 0.15) * 0.72, Night);\n"
-		"float3 LitCol = CloudLitColor * NightScale;\n"
-		"float3 ShadowCol = CloudShadowColor * NightScale;\n"
-		"float3 StormLit = lerp(float3(0.44, 0.50, 0.66), float3(0.18, 0.22, 0.38) * max(NightCloudVis, 0.25), Night);\n"
-		"float3 StormShadow = lerp(float3(0.06, 0.08, 0.18), float3(0.02, 0.03, 0.09) * max(NightCloudVis, 0.25), Night);\n"
-		"LitCol = lerp(LitCol, StormLit, Storminess * 0.50);\n"
-		"ShadowCol = lerp(ShadowCol, StormShadow, Storminess * 0.78);\n"
-		"float3 RimCol = lerp(SunColor, MoonColor * max(NightCloudVis, 0.35), Night);\n"
-		"float RimPow = pow(max(KeyDot, 0.0001), 6.0);\n"
-		"float3 Premul = float3(0.0, 0.0, 0.0);\n"
-		"float OutA = 0.0;\n"
-		"float CirA = smoothstep(0.12, 0.78, CirVal) * saturate(CirrusCoverage) * Horizon * 0.78;\n"
-		"float CirShade = pow(max(saturate(CirVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"float3 CirDayTint = lerp(CloudLitColor, float3(1.0, 0.78, 0.56), saturate(1.0 - S.z * 2.8) * 0.55);\n"
-		"float3 CirRGB = lerp(ShadowCol, lerp(CirDayTint, LitCol, max(Night, Storminess * 0.65)), lerp(0.58, 1.0, CirShade)) + RimCol * (RimPow * RimStrength * 0.32 * RimBoost);\n"
-		"Premul = CirRGB * CirA + Premul * (1.0 - CirA);\n"
-		"OutA = CirA + OutA * (1.0 - CirA);\n"
-		"float LentHalfW = max(HalfW * 0.65, 0.06);\n"
-		"float LentA = smoothstep(0.32 - LentHalfW, 0.48 + LentHalfW, LentVal) * saturate(LenticularWeight) * Horizon * 0.86;\n"
-		"float LentShade = pow(max(saturate(LentVal * 1.38 - 0.08 + KeyDot * 0.42), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 2.0) { LentShade = floor(LentShade * CelBands) / CelBands; }\n"
-		"float LentEdge = saturate(1.0 - abs(LentVal - 0.42) * 3.5);\n"
-		"float3 LentRGB = lerp(ShadowCol * 0.94, LitCol * 1.05, lerp(0.36, 1.0, LentShade)) + RimCol * (RimPow * RimStrength * (0.38 + 0.44 * LentEdge) * RimBoost);\n"
-		"Premul = LentRGB * LentA + Premul * (1.0 - LentA);\n"
-		"OutA = LentA + OutA * (1.0 - LentA);\n"
-		"float MackA = smoothstep(MackThresh - max(HalfW, 0.06), MackThresh + max(HalfW, 0.06), MackVal) * saturate(MackerelWeight) * Horizon * 0.84;\n"
-		"float MackShade = pow(max(saturate(MackVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 2.0) { MackShade = floor(MackShade * CelBands) / CelBands; }\n"
-		"float3 MackRGB = lerp(ShadowCol, LitCol, lerp(0.22, 1.0, MackShade)) + RimCol * (RimPow * RimStrength * 0.42 * RimBoost);\n"
-		"Premul = MackRGB * MackA + Premul * (1.0 - MackA);\n"
-		"OutA = MackA + OutA * (1.0 - MackA);\n"
-		"float StratA = smoothstep(Thresh - 0.26, Thresh + 0.26, StratVal) * saturate(StratusWeight) * Horizon * 0.86 * CovGate;\n"
-		"float StratShade = pow(max(saturate(StratVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 2.0) { StratShade = floor(StratShade * CelBands) / CelBands; }\n"
-		"float3 StratRGB = lerp(ShadowCol * 0.85, LitCol * 0.92, StratShade) + RimCol * (RimPow * RimStrength * 0.25 * RimBoost);\n"
-		"Premul = StratRGB * StratA + Premul * (1.0 - StratA);\n"
-		"OutA = StratA + OutA * (1.0 - StratA);\n"
-		"float TowA = smoothstep(Thresh - HalfW, Thresh + HalfW, TowVal) * saturate(ToweringWeight) * Horizon * CovGate;\n"
-		"float TowShade = pow(max(saturate(TowVal * 1.55 - 0.25 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 2.0) { TowShade = floor(TowShade * CelBands) / CelBands; }\n"
-		"float TowEdge = saturate(1.0 - abs(TowVal - Thresh) * 4.2);\n"
-		"float3 TowRGB = lerp(ShadowCol * 0.84, LitCol * 1.04, TowShade) + RimCol * (RimPow * RimStrength * (0.42 + 0.58 * TowEdge) * RimBoost);\n"
-		"Premul = TowRGB * TowA + Premul * (1.0 - TowA);\n"
-		"OutA = TowA + OutA * (1.0 - TowA);\n"
-		"float AnvA = smoothstep(AnvilThresh - max(HalfW, 0.04), AnvilThresh + max(HalfW, 0.04), AnvVal) * EffAnvilW * Horizon * AnvilGate;\n"
-		"float AnvShade = pow(max(saturate(AnvVal * 1.65 - 0.30 + KeyDot * 0.42), 0.0001), lerp(1.15, 1.55, Storminess));\n"
-		"if (CelBands >= 2.0) { AnvShade = floor(AnvShade * CelBands) / CelBands; }\n"
-		"float AnvEdge = saturate(1.0 - abs(AnvVal - AnvilThresh) * 4.4);\n"
-		"float3 AnvRGB = lerp(ShadowCol * lerp(0.76, 0.50, Storminess), LitCol * 1.08, AnvShade) + RimCol * (RimPow * RimStrength * (0.50 + 0.72 * AnvEdge) * RimBoost);\n"
-		"Premul = AnvRGB * AnvA + Premul * (1.0 - AnvA);\n"
-		"OutA = AnvA + OutA * (1.0 - AnvA);\n"
-		"float CumA = smoothstep(Thresh - HalfW, Thresh + HalfW, CumVal) * saturate(CumulusWeight) * Horizon * CovGate;\n"
-		"float CumShade = pow(max(saturate(CumVal * 1.4 - 0.15 + KeyDot * 0.45), 0.0001), ContrastPow);\n"
-		"if (CelBands >= 2.0) { CumShade = floor(CumShade * CelBands) / CelBands; }\n"
-		"float CumEdge = saturate(1.0 - abs(CumVal - Thresh) * 4.2);\n"
-		"float3 CumRGB = lerp(ShadowCol, LitCol, CumShade) + RimCol * (RimPow * RimStrength * (0.42 + 0.55 * CumEdge) * RimBoost);\n"
-		"Premul = CumRGB * CumA + Premul * (1.0 - CumA);\n"
-		"OutA = CumA + OutA * (1.0 - CumA);\n"
-		"float3 FinalRGB = (OutA > 1e-4) ? (Premul / OutA) : float3(0.0, 0.0, 0.0);\n"
-		"return float4(FinalRGB, saturate(OutA));"
+		"float3 KBlend = lerp(S, M, Night);\n"
+		"float KLen = length(KBlend);\n"
+		"float3 K = (KLen > 1e-4) ? (KBlend / KLen) : S;\n"
+		"float3 VRaw = WorldPos - CamPos;\n"
+		"float VLen = length(VRaw);\n"
+		"float3 V = (VLen > 1e-4) ? (VRaw / VLen) : float3(0.0, 0.0, 1.0);\n"
+		"float sLitTap = Texture3DSampleLevel(ShapeTex, ShapeTexSampler, (p + K * 0.55) * 0.085, 0).r;\n"
+		"float sunLit = saturate((1.0 - sLitTap * 1.15) * 0.65 + h * 0.52);\n"
+		"float vDotK = dot(V, K);\n"
+		"float fwd = pow(max(saturate(vDotK), 0.0001), 5.0);\n"
+		"float edgeThin = saturate(1.0 - d * 1.15);\n"
+		"float rim = saturate(fwd * (0.35 + 0.85 * edgeThin) + edgeThin * saturate(vDotK * 0.5 + 0.5) * 0.28);\n"
+		"float bands = max(2.0, floor(CelShadingBands + 0.5));\n"
+		"float rawBand = saturate(sunLit * 0.85 + fwd * 0.25) * bands;\n"
+		"float halfSoft = lerp(0.32, 0.05, saturate(CloudEdgeCrispness));\n"
+		"float celT = saturate((floor(rawBand) + smoothstep(0.5 - halfSoft, 0.5 + halfSoft, frac(rawBand))) / bands);\n"
+		"float moonLit = pow(max(saturate(MoonPhase), 0.0001), 1.35) * saturate(NightCloudVis);\n"
+		"float3 realDayCol = lerp(CloudTint, float3(0.26, 0.30, 0.38), Storm * saturate(1.0 - h * 0.85) * 0.85);\n"
+		"float3 realNightCol = CloudTint * float3(0.45, 0.56, 0.82) * moonLit;\n"
+		"float3 realAlbedo = lerp(realDayCol, realNightCol, Night);\n"
+		"float nightTone = lerp(1.0, max(moonLit, 0.14) * 0.65, Night);\n"
+		"float3 animeLit = CloudLitColor * lerp(1.0, 0.58, Storm * 0.75) * nightTone;\n"
+		"float3 animeShadow = CloudShadowColor * lerp(1.0, 0.42, Storm * 0.85) * nightTone;\n"
+		"float3 animeCol = lerp(animeShadow, animeLit, celT);\n"
+		"float3 finalAlbedo = saturate(lerp(realAlbedo, animeCol, Stylized));\n"
+		"float sunAbove = smoothstep(-0.08, 0.12, S.z);\n"
+		"float3 animeBounce = animeCol * (Stylized * lerp(0.55, 0.06, Night) * sunAbove * 0.72);\n"
+		"float3 rimTint = lerp(lerp(CloudLitColor, float3(1.0, 0.94, 0.80), 0.35), MoonColor * moonLit, Night);\n"
+		"float3 animeRim = rimTint * (Stylized * rim * max(RimLightStrength, 0.0) * lerp(1.0, 0.20, Night) * 0.85);\n"
+		"float3 nightGlow = MoonColor * (Night * moonLit * 0.32 * lerp(0.55, 1.0, sunLit));\n"
+		"float3 lightningGlow = LightningColor * (max(LightningFlash, 0.0) * d * 0.85);\n"
+		"Emissive = (animeBounce + animeRim + nightGlow + lightningGlow) * extScalar;\n"
+		"return finalAlbedo;"
 	);
-#endif // WITH_EDITORONLY_DATA
 
 	static UNiagaraEmitter* LoadFirstAvailableEmitterTemplate(TConstArrayView<const TCHAR*> CandidatePaths)
 	{
@@ -1159,6 +1293,13 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		return 1;
 	}
 
+	UMaterial* VolumetricCloudsMat = CreateVolumetricCloudsMaterial(OutputMount, MPC);
+	if (!VolumetricCloudsMat)
+	{
+		UE_LOG(LogJWeather, Error, TEXT("JWeatherStarterContentCommandlet: failed to create M_JWeather_VolumetricClouds."));
+		return 1;
+	}
+
 	UMaterial* MoonDiscMat = CreateMoonDiscMaterial(OutputMount, MPC);
 	if (!MoonDiscMat)
 	{
@@ -1202,16 +1343,17 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.LightAttenuation = 0.05f;
 		Cloud.CloudTint = FLinearColor::White;
 		Cloud.CloudType = EJWeatherCloudType::Cumulus;
-		Cloud.CirrusCoverage = 0.25f;
-		Cloud.CumulusWeight = 0.50f;
-		Cloud.ToweringWeight = 0.05f;
-		Cloud.MackerelWeight = 0.15f;
+		Cloud.CirrusCoverage = 0.30f;
+		Cloud.CumulusWeight = 0.80f;
+		Cloud.ToweringWeight = 0.0f;
+		Cloud.MackerelWeight = 0.0f;
 		Cloud.StratusWeight = 0.0f;
+		Cloud.AnvilStormWeight = 0.0f;
 		Cloud.LenticularWeight = 0.15f;
 		Cloud.CloudShapeWarp = 0.35f;
 		Cloud.CloudVariationSeed = 3.0f;
-		Cloud.PaintedCloudOpacity = 0.35f;
-		Cloud.VolumetricCloudOpacity = 0.85f;
+		Cloud.PaintedCloudOpacity = 0.0f;
+		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
 		FJWeatherFogFragment Fog;
@@ -1287,12 +1429,14 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.LightAttenuation = 0.45f;
 		Cloud.CloudTint = FLinearColor(0.76f, 0.79f, 0.83f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::StratusOvercast;
-		Cloud.CirrusCoverage = 0.20f;
-		Cloud.CumulusWeight = 0.45f;
-		Cloud.ToweringWeight = 0.15f;
-		Cloud.MackerelWeight = 0.35f;
-		Cloud.StratusWeight = 0.80f;
-		Cloud.PaintedCloudOpacity = 0.60f;
+		Cloud.CirrusCoverage = 0.10f;
+		Cloud.CumulusWeight = 0.40f;
+		Cloud.ToweringWeight = 0.0f;
+		Cloud.MackerelWeight = 0.30f;
+		Cloud.StratusWeight = 0.85f;
+		Cloud.AnvilStormWeight = 0.0f;
+		Cloud.LenticularWeight = 0.0f;
+		Cloud.PaintedCloudOpacity = 0.0f;
 		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
@@ -1369,12 +1513,14 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.LightAttenuation = 0.65f;
 		Cloud.CloudTint = FLinearColor(0.54f, 0.59f, 0.66f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::StratusOvercast;
-		Cloud.CirrusCoverage = 0.05f;
-		Cloud.CumulusWeight = 0.55f;
-		Cloud.ToweringWeight = 0.45f;
-		Cloud.MackerelWeight = 0.15f;
-		Cloud.StratusWeight = 0.88f;
-		Cloud.PaintedCloudOpacity = 0.65f;
+		Cloud.CirrusCoverage = 0.0f;
+		Cloud.CumulusWeight = 0.35f;
+		Cloud.ToweringWeight = 0.65f;
+		Cloud.MackerelWeight = 0.10f;
+		Cloud.StratusWeight = 0.70f;
+		Cloud.AnvilStormWeight = 0.35f;
+		Cloud.LenticularWeight = 0.0f;
+		Cloud.PaintedCloudOpacity = 0.0f;
 		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
@@ -1451,18 +1597,19 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.AltitudeKm = 1.1f;
 		Cloud.LayerHeightKm = 7.5f;
 		Cloud.WindDriftSpeed = 4.6f;
-		Cloud.LightAttenuation = 0.92f;
+		Cloud.LightAttenuation = 0.85f;
 		Cloud.CloudTint = FLinearColor(0.18f, 0.21f, 0.28f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::ToweringCumulonimbus;
 		Cloud.CirrusCoverage = 0.0f;
-		Cloud.CumulusWeight = 0.60f;
+		Cloud.CumulusWeight = 0.40f;
 		Cloud.ToweringWeight = 0.95f;
-		Cloud.MackerelWeight = 0.10f;
-		Cloud.StratusWeight = 0.90f;
-		Cloud.AnvilStormWeight = 0.85f;
+		Cloud.MackerelWeight = 0.0f;
+		Cloud.StratusWeight = 0.45f;
+		Cloud.AnvilStormWeight = 0.90f;
+		Cloud.LenticularWeight = 0.0f;
 		Cloud.CloudShapeWarp = 0.55f;
 		Cloud.CloudVariationSeed = 17.0f;
-		Cloud.PaintedCloudOpacity = 0.72f;
+		Cloud.PaintedCloudOpacity = 0.0f;
 		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
@@ -1550,11 +1697,13 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.CloudTint = FLinearColor(0.84f, 0.88f, 0.95f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::StratusOvercast;
 		Cloud.CirrusCoverage = 0.10f;
-		Cloud.CumulusWeight = 0.35f;
+		Cloud.CumulusWeight = 0.50f;
 		Cloud.ToweringWeight = 0.10f;
-		Cloud.MackerelWeight = 0.25f;
-		Cloud.StratusWeight = 0.92f;
-		Cloud.PaintedCloudOpacity = 0.62f;
+		Cloud.MackerelWeight = 0.20f;
+		Cloud.StratusWeight = 0.85f;
+		Cloud.AnvilStormWeight = 0.0f;
+		Cloud.LenticularWeight = 0.0f;
+		Cloud.PaintedCloudOpacity = 0.0f;
 		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
@@ -1639,8 +1788,10 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.ToweringWeight = 0.0f;
 		Cloud.MackerelWeight = 0.20f;
 		Cloud.StratusWeight = 0.72f;
-		Cloud.PaintedCloudOpacity = 0.45f;
-		Cloud.VolumetricCloudOpacity = 0.75f;
+		Cloud.AnvilStormWeight = 0.0f;
+		Cloud.LenticularWeight = 0.0f;
+		Cloud.PaintedCloudOpacity = 0.0f;
+		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
 		FJWeatherFogFragment Fog;
@@ -1706,28 +1857,29 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Atmos.AerialPerspectiveDistanceScale = 1.1f;
 		Atmos.AtmosphereTint = FLinearColor(0.92f, 0.96f, 1.0f, 1.0f);
 		Atmos.LightShaftBloomScale = 0.75f;
-		Atmos.SunSize = 1.25f;
+		Atmos.SunSize = 1.35f;
 		Preset->SetFragment(Atmos);
 
 		FJWeatherCloudFragment Cloud;
-		Cloud.Coverage = 0.48f;
-		Cloud.Density = 0.72f;
+		Cloud.Coverage = 0.52f;
+		Cloud.Density = 0.78f;
 		Cloud.AltitudeKm = 2.6f;
-		Cloud.LayerHeightKm = 4.0f;
+		Cloud.LayerHeightKm = 4.5f;
 		Cloud.WindDriftSpeed = 0.9f;
-		Cloud.LightAttenuation = 0.12f;
+		Cloud.LightAttenuation = 0.10f;
 		Cloud.CloudTint = FLinearColor(1.0f, 0.98f, 0.94f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::ToweringCumulonimbus;
-		Cloud.CirrusCoverage = 0.38f;
-		Cloud.CumulusWeight = 0.82f;
-		Cloud.ToweringWeight = 0.70f;
-		Cloud.MackerelWeight = 0.22f;
+		Cloud.CirrusCoverage = 0.30f;
+		Cloud.CumulusWeight = 0.85f;
+		Cloud.ToweringWeight = 0.75f;
+		Cloud.MackerelWeight = 0.0f;
 		Cloud.StratusWeight = 0.0f;
-		Cloud.LenticularWeight = 0.20f;
+		Cloud.AnvilStormWeight = 0.0f;
+		Cloud.LenticularWeight = 0.0f;
 		Cloud.CloudShapeWarp = 0.35f;
 		Cloud.CloudVariationSeed = 5.0f;
-		Cloud.PaintedCloudOpacity = 0.90f;
-		Cloud.VolumetricCloudOpacity = 0.85f;
+		Cloud.PaintedCloudOpacity = 0.0f;
+		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
 		FJWeatherFogFragment Fog;
@@ -1774,22 +1926,41 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Preset->SetFragment(Lightning);
 
 		FJWeatherStylizedFragment Stylized;
+		Stylized.SkyStyle = EJWeatherSkyStyle::Anime;
 		Stylized.StylizedBlend = 1.0f;
 		Stylized.ZenithColor = FLinearColor(0.06f, 0.26f, 0.88f, 1.0f);
+		Stylized.MiddleColor = FLinearColor(0.18f, 0.54f, 0.96f, 1.0f);
 		Stylized.HorizonColor = FLinearColor(0.42f, 0.84f, 1.0f, 1.0f);
 		Stylized.NadirColor = FLinearColor(0.05f, 0.14f, 0.36f, 1.0f);
 		Stylized.HorizonExponent = 2.0f;
 		Stylized.SunDiscSize = 0.04f;
 		Stylized.SunDiscSharpness = 65.0f;
 		Stylized.SunDiscColor = FLinearColor(1.0f, 0.97f, 0.86f, 1.0f);
-		Stylized.CelShadingBands = 0.0f;
+		Stylized.CelShadingBands = 3.0f;
 		Stylized.CloudLitColor = FLinearColor(1.0f, 0.98f, 0.93f, 1.0f);
 		Stylized.CloudShadowColor = FLinearColor(0.40f, 0.46f, 0.78f, 1.0f);
-		Stylized.CloudEdgeCrispness = 0.78f;
+		Stylized.CloudEdgeCrispness = 0.85f;
 		Stylized.RimLightStrength = 1.4f;
 		Stylized.StarfieldIntensity = 0.0f;
 		Stylized.SkyboxBlend = 0.0f;
 		Stylized.SkyboxExposure = 1.0f;
+		Stylized.bUseProceduralCloudLayers = true;
+		Stylized.CloudRenderMode = EJWeatherCloudRenderMode::Stylized3D;
+		{
+			FJWeatherCloudLayerConfig L0;
+			L0.LayerName = TEXT("Anime Cumulus");
+			L0.Shape.Shape = EJWeatherCloudShape::ClassicCumulus;
+			L0.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::PerlinWorley;
+			L0.Shape.Seed = 5.0f;
+			L0.Shape.Coverage = 0.48f;
+			L0.Shape.AltitudeKm = 2.4f;
+			L0.Shading.Shader = EJWeatherCloudShader::Anime;
+			L0.Shading.HighlightColor = Stylized.CloudLitColor;
+			L0.Shading.MidtoneColor = FLinearColor(0.78f, 0.86f, 0.98f, 1.0f);
+			L0.Shading.ShadowColor = Stylized.CloudShadowColor;
+			L0.Shading.RimIntensity = 1.15f;
+			Stylized.CloudLayers.Add(L0);
+		}
 		Preset->SetFragment(Stylized);
 	});
 
@@ -1809,7 +1980,7 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Atmos.AerialPerspectiveDistanceScale = 0.95f;
 		Atmos.AtmosphereTint = FLinearColor(1.0f, 0.68f, 0.48f, 1.0f);
 		Atmos.LightShaftBloomScale = 0.65f;
-		Atmos.SunSize = 1.6f;
+		Atmos.SunSize = 1.8f;
 		Preset->SetFragment(Atmos);
 
 		FJWeatherCloudFragment Cloud;
@@ -1818,19 +1989,20 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.AltitudeKm = 2.2f;
 		Cloud.LayerHeightKm = 4.5f;
 		Cloud.WindDriftSpeed = 1.2f;
-		Cloud.LightAttenuation = 0.25f;
+		Cloud.LightAttenuation = 0.22f;
 		Cloud.CloudTint = FLinearColor(1.0f, 0.76f, 0.50f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::AltocumulusMackerel;
-		Cloud.CirrusCoverage = 0.68f;
-		Cloud.CumulusWeight = 0.45f;
-		Cloud.ToweringWeight = 0.35f;
-		Cloud.MackerelWeight = 0.78f;
-		Cloud.StratusWeight = 0.10f;
-		Cloud.LenticularWeight = 0.45f;
+		Cloud.CirrusCoverage = 0.45f;
+		Cloud.CumulusWeight = 0.30f;
+		Cloud.ToweringWeight = 0.65f;
+		Cloud.MackerelWeight = 0.45f;
+		Cloud.StratusWeight = 0.0f;
+		Cloud.AnvilStormWeight = 0.0f;
+		Cloud.LenticularWeight = 0.55f;
 		Cloud.CloudShapeWarp = 0.40f;
 		Cloud.CloudVariationSeed = 12.0f;
-		Cloud.PaintedCloudOpacity = 0.92f;
-		Cloud.VolumetricCloudOpacity = 0.80f;
+		Cloud.PaintedCloudOpacity = 0.0f;
+		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
 		FJWeatherFogFragment Fog;
@@ -1877,14 +2049,18 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Preset->SetFragment(Lightning);
 
 		FJWeatherStylizedFragment Stylized;
+		Stylized.SkyStyle = EJWeatherSkyStyle::Anime;
 		Stylized.StylizedBlend = 1.0f;
 		Stylized.ZenithColor = FLinearColor(0.16f, 0.12f, 0.42f, 1.0f);
+		Stylized.MiddleColor = FLinearColor(0.76f, 0.32f, 0.45f, 1.0f);
 		Stylized.HorizonColor = FLinearColor(1.0f, 0.44f, 0.24f, 1.0f);
 		Stylized.NadirColor = FLinearColor(0.10f, 0.06f, 0.20f, 1.0f);
+		Stylized.bUseTimeOfDayPalettes = false;
 		Stylized.HorizonExponent = 2.4f;
 		Stylized.SunDiscSize = 0.065f;
 		Stylized.SunDiscSharpness = 55.0f;
 		Stylized.SunDiscColor = FLinearColor(1.0f, 0.76f, 0.42f, 1.0f);
+		Stylized.SunGlowColor = FLinearColor(1.0f, 0.52f, 0.26f, 1.0f);
 		Stylized.CelShadingBands = 0.0f;
 		Stylized.CloudLitColor = FLinearColor(1.0f, 0.78f, 0.48f, 1.0f);
 		Stylized.CloudShadowColor = FLinearColor(0.34f, 0.18f, 0.45f, 1.0f);
@@ -1893,6 +2069,24 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Stylized.StarfieldIntensity = 0.25f;
 		Stylized.SkyboxBlend = 0.0f;
 		Stylized.SkyboxExposure = 1.0f;
+		Stylized.bUseProceduralCloudLayers = true;
+		Stylized.CloudRenderMode = EJWeatherCloudRenderMode::Stylized3D;
+		{
+			FJWeatherCloudLayerConfig L0;
+			L0.LayerName = TEXT("Sunset Mackerel");
+			L0.Shape.Shape = EJWeatherCloudShape::Altocumulus;
+			L0.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::PerlinWorley;
+			L0.Shape.Seed = 12.0f;
+			L0.Shape.Coverage = 0.56f;
+			L0.Shape.AltitudeKm = 3.2f;
+			L0.Shading.Shader = EJWeatherCloudShader::Anime;
+			L0.Shading.HighlightColor = Stylized.CloudLitColor;
+			L0.Shading.MidtoneColor = FLinearColor(0.84f, 0.44f, 0.52f, 1.0f);
+			L0.Shading.ShadowColor = Stylized.CloudShadowColor;
+			L0.Shading.RimColor = FLinearColor(1.0f, 0.72f, 0.36f, 1.0f);
+			L0.Shading.RimIntensity = 1.55f;
+			Stylized.CloudLayers.Add(L0);
+		}
 		Preset->SetFragment(Stylized);
 	});
 
@@ -1922,16 +2116,17 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.LightAttenuation = 0.85f;
 		Cloud.CloudTint = FLinearColor(0.22f, 0.26f, 0.46f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::ToweringCumulonimbus;
-		Cloud.CirrusCoverage = 0.05f;
-		Cloud.CumulusWeight = 0.65f;
-		Cloud.ToweringWeight = 1.0f;
-		Cloud.MackerelWeight = 0.15f;
-		Cloud.StratusWeight = 0.82f;
-		Cloud.AnvilStormWeight = 0.90f;
+		Cloud.CirrusCoverage = 0.0f;
+		Cloud.CumulusWeight = 0.35f;
+		Cloud.ToweringWeight = 0.90f;
+		Cloud.MackerelWeight = 0.0f;
+		Cloud.StratusWeight = 0.45f;
+		Cloud.AnvilStormWeight = 0.95f;
+		Cloud.LenticularWeight = 0.0f;
 		Cloud.CloudShapeWarp = 0.50f;
 		Cloud.CloudVariationSeed = 31.0f;
-		Cloud.PaintedCloudOpacity = 0.95f;
-		Cloud.VolumetricCloudOpacity = 0.90f;
+		Cloud.PaintedCloudOpacity = 0.0f;
+		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
 		FJWeatherFogFragment Fog;
@@ -1989,22 +2184,47 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Preset->SetFragment(Lightning);
 
 		FJWeatherStylizedFragment Stylized;
+		Stylized.SkyStyle = EJWeatherSkyStyle::Toon;
 		Stylized.StylizedBlend = 1.0f;
 		Stylized.ZenithColor = FLinearColor(0.06f, 0.08f, 0.24f, 1.0f);
+		Stylized.MiddleColor = FLinearColor(0.12f, 0.17f, 0.38f, 1.0f);
 		Stylized.HorizonColor = FLinearColor(0.20f, 0.28f, 0.52f, 1.0f);
 		Stylized.NadirColor = FLinearColor(0.03f, 0.04f, 0.12f, 1.0f);
 		Stylized.HorizonExponent = 1.8f;
+		Stylized.SkyBandCount = 4.0f;
+		Stylized.SkyBandSoftness = 0.08f;
 		Stylized.SunDiscSize = 0.02f;
 		Stylized.SunDiscSharpness = 80.0f;
 		Stylized.SunDiscColor = FLinearColor(0.75f, 0.86f, 1.0f, 1.0f);
-		Stylized.CelShadingBands = 4.0f;
+		Stylized.CelShadingBands = 3.0f;
 		Stylized.CloudLitColor = FLinearColor(0.46f, 0.54f, 0.74f, 1.0f);
 		Stylized.CloudShadowColor = FLinearColor(0.11f, 0.13f, 0.28f, 1.0f);
-		Stylized.CloudEdgeCrispness = 0.96f;
+		Stylized.CloudEdgeCrispness = 0.90f;
 		Stylized.RimLightStrength = 1.2f;
 		Stylized.StarfieldIntensity = 0.0f;
 		Stylized.SkyboxBlend = 0.0f;
 		Stylized.SkyboxExposure = 1.0f;
+		Stylized.bUseProceduralCloudLayers = true;
+		Stylized.CloudRenderMode = EJWeatherCloudRenderMode::Stylized3D;
+		{
+			FJWeatherCloudLayerConfig L0;
+			L0.LayerName = TEXT("Toon Stormhead");
+			L0.Shape.Shape = EJWeatherCloudShape::Cumulonimbus;
+			L0.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::PerlinWorley;
+			L0.Shape.Seed = 31.0f;
+			L0.Shape.Coverage = 0.86f;
+			L0.Shape.AltitudeKm = 1.4f;
+			L0.Shading.Shader = EJWeatherCloudShader::CelShading;
+			L0.Shading.Bands = 4;
+			L0.Shading.Softness = 0.08f;
+			L0.Shading.OutlineWidth = 0.28f;
+			L0.Shading.OutlineColor = FLinearColor(0.05f, 0.07f, 0.16f, 1.0f);
+			L0.Shading.HighlightColor = Stylized.CloudLitColor;
+			L0.Shading.MidtoneColor = FLinearColor(0.26f, 0.32f, 0.52f, 1.0f);
+			L0.Shading.ShadowColor = Stylized.CloudShadowColor;
+			L0.Shading.RimIntensity = 1.15f;
+			Stylized.CloudLayers.Add(L0);
+		}
 		Preset->SetFragment(Stylized);
 	});
 
@@ -2024,28 +2244,29 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Atmos.AerialPerspectiveDistanceScale = 1.1f;
 		Atmos.AtmosphereTint = FLinearColor(0.76f, 0.84f, 1.0f, 1.0f);
 		Atmos.LightShaftBloomScale = 0.45f;
-		Atmos.MoonSize = 1.4f;
+		Atmos.MoonSize = 1.5f;
 		Preset->SetFragment(Atmos);
 
 		FJWeatherCloudFragment Cloud;
-		Cloud.Coverage = 0.40f;
-		Cloud.Density = 0.62f;
+		Cloud.Coverage = 0.28f;
+		Cloud.Density = 0.52f;
 		Cloud.AltitudeKm = 2.6f;
 		Cloud.LayerHeightKm = 4.5f;
 		Cloud.WindDriftSpeed = 0.7f;
-		Cloud.LightAttenuation = 0.12f;
+		Cloud.LightAttenuation = 0.08f;
 		Cloud.CloudTint = FLinearColor(0.72f, 0.80f, 0.96f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::ToweringCumulonimbus;
-		Cloud.CirrusCoverage = 0.36f;
+		Cloud.CirrusCoverage = 0.25f;
 		Cloud.NightCloudVisibility = 1.2f;
-		Cloud.CumulusWeight = 0.42f;
-		Cloud.ToweringWeight = 0.30f;
-		Cloud.MackerelWeight = 0.28f;
+		Cloud.CumulusWeight = 0.10f;
+		Cloud.ToweringWeight = 0.0f;
+		Cloud.MackerelWeight = 0.0f;
 		Cloud.StratusWeight = 0.0f;
+		Cloud.AnvilStormWeight = 0.0f;
 		Cloud.LenticularWeight = 0.20f;
 		Cloud.CloudVariationSeed = 7.0f;
-		Cloud.PaintedCloudOpacity = 0.50f;
-		Cloud.VolumetricCloudOpacity = 0.75f;
+		Cloud.PaintedCloudOpacity = 0.0f;
+		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
 		FJWeatherFogFragment Fog;
@@ -2141,17 +2362,17 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Cloud.LightAttenuation = 0.25f;
 		Cloud.CloudTint = FLinearColor(0.96f, 0.97f, 1.0f, 1.0f);
 		Cloud.CloudType = EJWeatherCloudType::ToweringCumulonimbus;
-		Cloud.CirrusCoverage = 0.35f;
-		Cloud.CumulusWeight = 0.78f;
-		Cloud.ToweringWeight = 0.68f;
-		Cloud.MackerelWeight = 0.30f;
-		Cloud.StratusWeight = 0.20f;
+		Cloud.CirrusCoverage = 0.25f;
+		Cloud.CumulusWeight = 0.65f;
+		Cloud.ToweringWeight = 0.60f;
+		Cloud.MackerelWeight = 0.15f;
+		Cloud.StratusWeight = 0.10f;
 		Cloud.AnvilStormWeight = 0.45f;
-		Cloud.LenticularWeight = 0.25f;
+		Cloud.LenticularWeight = 0.15f;
 		Cloud.CloudShapeWarp = 0.45f;
 		Cloud.CloudVariationSeed = 42.0f;
-		Cloud.PaintedCloudOpacity = 0.65f;
-		Cloud.VolumetricCloudOpacity = 0.95f;
+		Cloud.PaintedCloudOpacity = 0.0f;
+		Cloud.VolumetricCloudOpacity = 1.0f;
 		Preset->SetFragment(Cloud);
 
 		FJWeatherFogFragment Fog;
@@ -2222,8 +2443,429 @@ int32 UJWeatherStarterContentCommandlet::Main(const FString& Params)
 		Preset->SetFragment(Stylized);
 	});
 
+	// 12. AnimeSummer (Editable Example Preset #1: luminous Makoto Shinkai summer sky + Towering Cumulus & high Cirrus)
+	UJWeatherPreset* AnimeSummerPreset = CreatePresetAsset(PresetsMount, TEXT("DA_JWeather_AnimeSummer"), [](UJWeatherPreset* Preset)
+	{
+		Preset->PresetTag = JWeatherStarterContentInternal::GetOrAddTag(TEXT("JWeather.Preset.AnimeSummer"));
+		Preset->DisplayName = FText::FromString(TEXT("Anime Summer"));
+		Preset->DefaultTransitionDuration = 10.0f;
+
+		FJWeatherAtmosphereFragment Atmos;
+		Atmos.SunIntensityMultiplier = 1.18f;
+		Atmos.SkyLightIntensityMultiplier = 1.12f;
+		Atmos.AtmosphereTint = FLinearColor(0.95f, 0.98f, 1.0f, 1.0f);
+		Atmos.LightShaftBloomScale = 0.65f;
+		Atmos.SunSize = 1.25f;
+		Preset->SetFragment(Atmos);
+
+		FJWeatherCloudFragment Cloud;
+		Cloud.Coverage = 0.52f;
+		Cloud.Density = 0.75f;
+		Cloud.WindDriftSpeed = 0.9f;
+		Cloud.LightAttenuation = 0.08f;
+		Preset->SetFragment(Cloud);
+
+		FJWeatherFogFragment Fog;
+		Fog.FogDensity = 0.0018f;
+		Fog.FogInscatteringColor = FLinearColor(0.46f, 0.84f, 1.0f, 1.0f);
+		Preset->SetFragment(Fog);
+
+		FJWeatherWindFragment Wind;
+		Wind.WindDirectionDegrees = 55.0f;
+		Wind.WindSpeed = 3.5f;
+		Preset->SetFragment(Wind);
+
+		FJWeatherStylizedFragment Stylized;
+		Stylized.SkyStyle = EJWeatherSkyStyle::Anime;
+		Stylized.StylizedBlend = 1.0f;
+		Stylized.ZenithColor = FLinearColor(0.03f, 0.22f, 0.86f, 1.0f);
+		Stylized.MiddleColor = FLinearColor(0.16f, 0.56f, 0.98f, 1.0f);
+		Stylized.HorizonColor = FLinearColor(0.56f, 0.90f, 1.0f, 1.0f);
+		Stylized.NadirColor = FLinearColor(0.08f, 0.20f, 0.44f, 1.0f);
+		Stylized.GradientPositions = FVector2D(0.16f, 0.56f);
+		Stylized.GradientSoftness = 0.42f;
+		Stylized.SunDisc = 1.2f;
+		Stylized.SunHalo = 0.85f;
+		Stylized.SunGlow = 0.95f;
+		Stylized.bUseProceduralCloudLayers = true;
+		Stylized.CloudRenderMode = EJWeatherCloudRenderMode::Stylized3D;
+
+		FJWeatherCloudLayerConfig Towering;
+		Towering.LayerName = TEXT("Summer Thunderheads");
+		Towering.Shape.Shape = EJWeatherCloudShape::ToweringCumulus;
+		Towering.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::PerlinWorley;
+		Towering.Shape.Seed = 14.0f;
+		Towering.Shape.Coverage = 0.54f;
+		Towering.Shape.PuffCount = 10;
+		Towering.Shape.Size = 1.15f;
+		Towering.Shape.Roundness = 0.72f;
+		Towering.Shape.VerticalGrowth = 1.25f;
+		Towering.Shape.BaseFlatness = 0.60f;
+		Towering.Shape.AltitudeKm = 2.2f;
+		Towering.Shape.SeparationKm = 2.0f;
+		Towering.Shading.Shader = EJWeatherCloudShader::Anime;
+		Towering.Shading.HighlightColor = FLinearColor(1.0f, 0.99f, 0.94f, 1.0f);
+		Towering.Shading.MidtoneColor = FLinearColor(0.76f, 0.87f, 0.99f, 1.0f);
+		Towering.Shading.ShadowColor = FLinearColor(0.32f, 0.44f, 0.78f, 1.0f);
+		Towering.Shading.RimColor = FLinearColor(1.0f, 0.96f, 0.84f, 1.0f);
+		Towering.Shading.RimIntensity = 1.35f;
+		Towering.Shading.RimWidth = 0.36f;
+		Towering.Shading.Softness = 0.24f;
+		Towering.Motion.WindSpeed = 1.1f;
+		Stylized.CloudLayers.Add(Towering);
+
+		FJWeatherCloudLayerConfig HighCirrus;
+		HighCirrus.LayerName = TEXT("High Cirrus Wisps");
+		HighCirrus.Shape.Shape = EJWeatherCloudShape::Cirrus;
+		HighCirrus.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::FractalNoise;
+		HighCirrus.Shape.Seed = 42.0f;
+		HighCirrus.Shape.Coverage = 0.42f;
+		HighCirrus.Shape.Stretch = 2.4f;
+		HighCirrus.Shape.AltitudeKm = 7.8f;
+		HighCirrus.Shape.SeparationKm = 0.8f;
+		HighCirrus.Shading.Shader = EJWeatherCloudShader::Anime;
+		HighCirrus.Shading.HighlightColor = FLinearColor(1.0f, 0.99f, 0.98f, 1.0f);
+		HighCirrus.Shading.MidtoneColor = FLinearColor(0.84f, 0.92f, 1.0f, 1.0f);
+		HighCirrus.Shading.ShadowColor = FLinearColor(0.55f, 0.70f, 0.92f, 1.0f);
+		HighCirrus.Shading.Opacity = 0.72f;
+		HighCirrus.Shading.RimIntensity = 0.65f;
+		HighCirrus.Motion.WindSpeed = 2.2f;
+		Stylized.CloudLayers.Add(HighCirrus);
+
+		Preset->SetFragment(Stylized);
+	});
+
+	// 13. CartoonAdventure (Editable Example Preset #2: Cel Sky + Bubble Outlined Metaballs + Cotton Soft Toon Worley)
+	UJWeatherPreset* CartoonAdventurePreset = CreatePresetAsset(PresetsMount, TEXT("DA_JWeather_CartoonAdventure"), [](UJWeatherPreset* Preset)
+	{
+		Preset->PresetTag = JWeatherStarterContentInternal::GetOrAddTag(TEXT("JWeather.Preset.CartoonAdventure"));
+		Preset->DisplayName = FText::FromString(TEXT("Cartoon Adventure"));
+		Preset->DefaultTransitionDuration = 8.0f;
+
+		FJWeatherAtmosphereFragment Atmos;
+		Atmos.SunIntensityMultiplier = 1.10f;
+		Atmos.SkyLightIntensityMultiplier = 1.15f;
+		Atmos.SunSize = 1.35f;
+		Preset->SetFragment(Atmos);
+
+		FJWeatherCloudFragment Cloud;
+		Cloud.Coverage = 0.56f;
+		Cloud.LightAttenuation = 0.05f;
+		Preset->SetFragment(Cloud);
+
+		FJWeatherFogFragment Fog;
+		Fog.FogDensity = 0.0014f;
+		Fog.FogInscatteringColor = FLinearColor(0.52f, 0.90f, 1.0f, 1.0f);
+		Preset->SetFragment(Fog);
+
+		FJWeatherStylizedFragment Stylized;
+		Stylized.SkyStyle = EJWeatherSkyStyle::CelSky;
+		Stylized.StylizedBlend = 1.0f;
+		Stylized.ZenithColor = FLinearColor(0.08f, 0.36f, 0.90f, 1.0f);
+		Stylized.MiddleColor = FLinearColor(0.24f, 0.72f, 0.98f, 1.0f);
+		Stylized.HorizonColor = FLinearColor(0.68f, 0.96f, 0.98f, 1.0f);
+		Stylized.SkyBandCount = 5.0f;
+		Stylized.SkyBandSoftness = 0.06f;
+		Stylized.SunDisc = 1.3f;
+		Stylized.SunHalo = 1.0f;
+		Stylized.bUseProceduralCloudLayers = true;
+		Stylized.CloudRenderMode = EJWeatherCloudRenderMode::Stylized3D;
+
+		FJWeatherCloudLayerConfig BubbleLayer;
+		BubbleLayer.LayerName = TEXT("Outlined Cartoon Bubbles");
+		BubbleLayer.Shape.Shape = EJWeatherCloudShape::Bubble;
+		BubbleLayer.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::Metaballs;
+		BubbleLayer.Shape.Seed = 21.0f;
+		BubbleLayer.Shape.Coverage = 0.58f;
+		BubbleLayer.Shape.PuffCount = 10;
+		BubbleLayer.Shape.Roundness = 0.92f;
+		BubbleLayer.Shape.EdgeErosion = 0.05f;
+		BubbleLayer.Shape.AltitudeKm = 2.0f;
+		BubbleLayer.Shape.SeparationKm = 1.3f;
+		BubbleLayer.Shading.Shader = EJWeatherCloudShader::Outlined;
+		BubbleLayer.Shading.HighlightColor = FLinearColor(1.0f, 1.0f, 0.97f, 1.0f);
+		BubbleLayer.Shading.MidtoneColor = FLinearColor(0.84f, 0.93f, 1.0f, 1.0f);
+		BubbleLayer.Shading.ShadowColor = FLinearColor(0.45f, 0.64f, 0.88f, 1.0f);
+		BubbleLayer.Shading.Bands = 3;
+		BubbleLayer.Shading.Softness = 0.08f;
+		BubbleLayer.Shading.OutlineWidth = 0.45f;
+		BubbleLayer.Shading.OutlineColor = FLinearColor(0.14f, 0.24f, 0.46f, 1.0f);
+		BubbleLayer.Shading.RimIntensity = 0.55f;
+		Stylized.CloudLayers.Add(BubbleLayer);
+
+		FJWeatherCloudLayerConfig CottonLayer;
+		CottonLayer.LayerName = TEXT("Soft Toon Cotton Puffs");
+		CottonLayer.Shape.Shape = EJWeatherCloudShape::Cotton;
+		CottonLayer.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::WorleyVoronoi;
+		CottonLayer.Shape.Seed = 63.0f;
+		CottonLayer.Shape.Coverage = 0.44f;
+		CottonLayer.Shape.AltitudeKm = 4.8f;
+		CottonLayer.Shape.SeparationKm = 1.2f;
+		CottonLayer.Shading.Shader = EJWeatherCloudShader::SoftToon;
+		CottonLayer.Shading.HighlightColor = FLinearColor(1.0f, 0.99f, 0.96f, 1.0f);
+		CottonLayer.Shading.MidtoneColor = FLinearColor(0.86f, 0.92f, 1.0f, 1.0f);
+		CottonLayer.Shading.ShadowColor = FLinearColor(0.56f, 0.72f, 0.92f, 1.0f);
+		CottonLayer.Shading.Softness = 0.48f;
+		CottonLayer.Shading.Opacity = 0.82f;
+		Stylized.CloudLayers.Add(CottonLayer);
+
+		Preset->SetFragment(Stylized);
+	});
+
+	// 14. FantasySunset (Editable Example Preset #3: Fantasy Sky + Floating Islands Rim Light SDF + Ribbon Gradient)
+	UJWeatherPreset* FantasySunsetPreset = CreatePresetAsset(PresetsMount, TEXT("DA_JWeather_FantasySunset"), [](UJWeatherPreset* Preset)
+	{
+		Preset->PresetTag = JWeatherStarterContentInternal::GetOrAddTag(TEXT("JWeather.Preset.FantasySunset"));
+		Preset->DisplayName = FText::FromString(TEXT("Fantasy Sunset"));
+		Preset->DefaultTransitionDuration = 12.0f;
+
+		FJWeatherAtmosphereFragment Atmos;
+		Atmos.SunIntensityMultiplier = 0.90f;
+		Atmos.SkyLightIntensityMultiplier = 0.85f;
+		Atmos.AtmosphereTint = FLinearColor(1.0f, 0.72f, 0.62f, 1.0f);
+		Atmos.SunSize = 1.55f;
+		Preset->SetFragment(Atmos);
+
+		FJWeatherCloudFragment Cloud;
+		Cloud.Coverage = 0.56f;
+		Cloud.LightAttenuation = 0.16f;
+		Preset->SetFragment(Cloud);
+
+		FJWeatherFogFragment Fog;
+		Fog.FogDensity = 0.0045f;
+		Fog.FogInscatteringColor = FLinearColor(0.95f, 0.46f, 0.52f, 1.0f);
+		Preset->SetFragment(Fog);
+
+		FJWeatherStylizedFragment Stylized;
+		Stylized.SkyStyle = EJWeatherSkyStyle::Fantasy;
+		Stylized.StylizedBlend = 1.0f;
+		Stylized.ZenithColor = FLinearColor(0.14f, 0.08f, 0.44f, 1.0f);
+		Stylized.MiddleColor = FLinearColor(0.76f, 0.28f, 0.62f, 1.0f);
+		Stylized.HorizonColor = FLinearColor(1.0f, 0.52f, 0.26f, 1.0f);
+		Stylized.NadirColor = FLinearColor(0.08f, 0.04f, 0.18f, 1.0f);
+		Stylized.SunDiscColor = FLinearColor(1.0f, 0.84f, 0.52f, 1.0f);
+		Stylized.SunGlowColor = FLinearColor(1.0f, 0.56f, 0.72f, 1.0f);
+		Stylized.SunHalo = 1.25f;
+		Stylized.SunGlow = 1.15f;
+		Stylized.StarfieldIntensity = 0.45f;
+		Stylized.bUseTimeOfDayPalettes = false;
+		Stylized.bUseProceduralCloudLayers = true;
+		Stylized.CloudRenderMode = EJWeatherCloudRenderMode::Volumetric;
+
+		FJWeatherCloudLayerConfig Islands;
+		Islands.LayerName = TEXT("Rimlit Floating Islands");
+		Islands.Shape.Shape = EJWeatherCloudShape::FloatingIslands;
+		Islands.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::SignedDistanceField;
+		Islands.Shape.Seed = 33.0f;
+		Islands.Shape.Coverage = 0.54f;
+		Islands.Shape.Roundness = 0.55f;
+		Islands.Shape.AltitudeKm = 2.6f;
+		Islands.Shape.SeparationKm = 1.8f;
+		Islands.Shading.Shader = EJWeatherCloudShader::RimLight;
+		Islands.Shading.HighlightColor = FLinearColor(1.0f, 0.84f, 0.58f, 1.0f);
+		Islands.Shading.MidtoneColor = FLinearColor(0.62f, 0.30f, 0.58f, 1.0f);
+		Islands.Shading.ShadowColor = FLinearColor(0.18f, 0.10f, 0.34f, 1.0f);
+		Islands.Shading.RimColor = FLinearColor(1.0f, 0.74f, 0.34f, 1.0f);
+		Islands.Shading.RimIntensity = 1.85f;
+		Islands.Shading.RimWidth = 0.45f;
+		Stylized.CloudLayers.Add(Islands);
+
+		FJWeatherCloudLayerConfig Ribbons;
+		Ribbons.LayerName = TEXT("Twilight Gradient Ribbons");
+		Ribbons.Shape.Shape = EJWeatherCloudShape::Ribbon;
+		Ribbons.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::FractalNoise;
+		Ribbons.Shape.Seed = 77.0f;
+		Ribbons.Shape.Coverage = 0.48f;
+		Ribbons.Shape.Stretch = 2.0f;
+		Ribbons.Shape.AltitudeKm = 6.2f;
+		Ribbons.Shape.SeparationKm = 1.0f;
+		Ribbons.Shading.Shader = EJWeatherCloudShader::Gradient;
+		Ribbons.Shading.HighlightColor = FLinearColor(1.0f, 0.76f, 0.54f, 1.0f);
+		Ribbons.Shading.MidtoneColor = FLinearColor(0.88f, 0.42f, 0.68f, 1.0f);
+		Ribbons.Shading.ShadowColor = FLinearColor(0.32f, 0.18f, 0.52f, 1.0f);
+		Ribbons.Shading.Opacity = 0.76f;
+		Stylized.CloudLayers.Add(Ribbons);
+
+		Preset->SetFragment(Stylized);
+	});
+
+	// 15. AnimeStorm (Editable Example Preset #4: Toon Storm Sky + Cumulonimbus Cel+Outline + Stratocumulus CA)
+	UJWeatherPreset* AnimeStormPreset = CreatePresetAsset(PresetsMount, TEXT("DA_JWeather_AnimeStorm"), [](UJWeatherPreset* Preset)
+	{
+		Preset->PresetTag = JWeatherStarterContentInternal::GetOrAddTag(TEXT("JWeather.Preset.AnimeStorm"));
+		Preset->DisplayName = FText::FromString(TEXT("Anime Storm"));
+		Preset->DefaultTransitionDuration = 8.0f;
+
+		FJWeatherAtmosphereFragment Atmos;
+		Atmos.SunIntensityMultiplier = 0.20f;
+		Atmos.SkyLightIntensityMultiplier = 0.52f;
+		Atmos.AtmosphereTint = FLinearColor(0.42f, 0.48f, 0.70f, 1.0f);
+		Preset->SetFragment(Atmos);
+
+		FJWeatherCloudFragment Cloud;
+		Cloud.Coverage = 0.92f;
+		Cloud.Density = 0.95f;
+		Cloud.LightAttenuation = 0.85f;
+		Cloud.WindDriftSpeed = 4.0f;
+		Preset->SetFragment(Cloud);
+
+		FJWeatherFogFragment Fog;
+		Fog.FogDensity = 0.020f;
+		Fog.FogInscatteringColor = FLinearColor(0.18f, 0.24f, 0.42f, 1.0f);
+		Preset->SetFragment(Fog);
+
+		FJWeatherPrecipitationFragment Precip;
+		Precip.PrecipitationTypeTag = JWeatherStarterContentInternal::GetOrAddTag(TEXT("JWeather.Precipitation.Rain"));
+		Precip.RainIntensity = 0.95f;
+		Preset->SetFragment(Precip);
+
+		FJWeatherWindFragment Wind;
+		Wind.WindDirectionDegrees = 130.0f;
+		Wind.WindSpeed = 22.0f;
+		Wind.GustStrength = 0.80f;
+		Wind.Turbulence = 0.65f;
+		Preset->SetFragment(Wind);
+
+		FJWeatherLightningFragment Lightning;
+		Lightning.bEnabled = true;
+		Lightning.StrikesPerMinute = 7.0f;
+		Lightning.FlashIntensity = 6.0f;
+		Lightning.FlashColor = FLinearColor(0.78f, 0.90f, 1.0f, 1.0f);
+		Preset->SetFragment(Lightning);
+
+		FJWeatherStylizedFragment Stylized;
+		Stylized.SkyStyle = EJWeatherSkyStyle::Toon;
+		Stylized.StylizedBlend = 1.0f;
+		Stylized.ZenithColor = FLinearColor(0.04f, 0.06f, 0.18f, 1.0f);
+		Stylized.MiddleColor = FLinearColor(0.10f, 0.15f, 0.34f, 1.0f);
+		Stylized.HorizonColor = FLinearColor(0.22f, 0.29f, 0.48f, 1.0f);
+		Stylized.SkyBandCount = 4.0f;
+		Stylized.SkyBandSoftness = 0.10f;
+		Stylized.bUseProceduralCloudLayers = true;
+		Stylized.CloudRenderMode = EJWeatherCloudRenderMode::Volumetric;
+
+		FJWeatherCloudLayerConfig StormHead;
+		StormHead.LayerName = TEXT("Anvil Stormhead");
+		StormHead.Shape.Shape = EJWeatherCloudShape::Cumulonimbus;
+		StormHead.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::PerlinWorley;
+		StormHead.Shape.Seed = 88.0f;
+		StormHead.Shape.Coverage = 0.82f;
+		StormHead.Shape.VerticalGrowth = 1.45f;
+		StormHead.Shape.AltitudeKm = 1.4f;
+		StormHead.Shape.SeparationKm = 2.4f;
+		StormHead.Shading.Shader = EJWeatherCloudShader::CelShading;
+		StormHead.Shading.Bands = 4;
+		StormHead.Shading.Softness = 0.12f;
+		StormHead.Shading.OutlineWidth = 0.30f;
+		StormHead.Shading.OutlineColor = FLinearColor(0.04f, 0.05f, 0.14f, 1.0f);
+		StormHead.Shading.HighlightColor = FLinearColor(0.56f, 0.64f, 0.84f, 1.0f);
+		StormHead.Shading.MidtoneColor = FLinearColor(0.24f, 0.29f, 0.48f, 1.0f);
+		StormHead.Shading.ShadowColor = FLinearColor(0.08f, 0.10f, 0.22f, 1.0f);
+		StormHead.Shading.RimColor = FLinearColor(0.76f, 0.88f, 1.0f, 1.0f);
+		StormHead.Shading.RimIntensity = 1.35f;
+		StormHead.Motion.WindSpeed = 4.2f;
+		StormHead.Motion.Turbulence = 0.70f;
+		Stylized.CloudLayers.Add(StormHead);
+
+		FJWeatherCloudLayerConfig RollingDeck;
+		RollingDeck.LayerName = TEXT("Cellular Automata Storm Deck");
+		RollingDeck.Shape.Shape = EJWeatherCloudShape::Stratocumulus;
+		RollingDeck.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::CellularAutomata;
+		RollingDeck.Shape.Seed = 19.0f;
+		RollingDeck.Shape.Coverage = 0.72f;
+		RollingDeck.Shape.AltitudeKm = 3.8f;
+		RollingDeck.Shape.SeparationKm = 1.4f;
+		RollingDeck.Shading.Shader = EJWeatherCloudShader::Anime;
+		RollingDeck.Shading.HighlightColor = FLinearColor(0.48f, 0.56f, 0.76f, 1.0f);
+		RollingDeck.Shading.MidtoneColor = FLinearColor(0.20f, 0.24f, 0.40f, 1.0f);
+		RollingDeck.Shading.ShadowColor = FLinearColor(0.07f, 0.08f, 0.18f, 1.0f);
+		RollingDeck.Shading.Opacity = 0.85f;
+		RollingDeck.Motion.WindSpeed = 3.2f;
+		RollingDeck.Motion.Evolution = 0.85f;
+		RollingDeck.Motion.Growth = 0.70f;
+		RollingDeck.Motion.Dissipation = 0.30f;
+		Stylized.CloudLayers.Add(RollingDeck);
+
+		Preset->SetFragment(Stylized);
+	});
+
+	// 16. Minimalist (Editable Example Preset #5: Minimalist Sky + Lenticular Flat Toon SDF + Stratus Gradient Perlin)
+	UJWeatherPreset* MinimalistPreset = CreatePresetAsset(PresetsMount, TEXT("DA_JWeather_Minimalist"), [](UJWeatherPreset* Preset)
+	{
+		Preset->PresetTag = JWeatherStarterContentInternal::GetOrAddTag(TEXT("JWeather.Preset.Minimalist"));
+		Preset->DisplayName = FText::FromString(TEXT("Minimalist"));
+		Preset->DefaultTransitionDuration = 10.0f;
+
+		FJWeatherAtmosphereFragment Atmos;
+		Atmos.SunIntensityMultiplier = 0.95f;
+		Atmos.SkyLightIntensityMultiplier = 1.05f;
+		Atmos.SunSize = 1.15f;
+		Preset->SetFragment(Atmos);
+
+		FJWeatherCloudFragment Cloud;
+		Cloud.Coverage = 0.36f;
+		Cloud.LightAttenuation = 0.0f;
+		Preset->SetFragment(Cloud);
+
+		FJWeatherFogFragment Fog;
+		Fog.FogDensity = 0.0012f;
+		Fog.FogInscatteringColor = FLinearColor(0.84f, 0.90f, 0.95f, 1.0f);
+		Preset->SetFragment(Fog);
+
+		FJWeatherStylizedFragment Stylized;
+		Stylized.SkyStyle = EJWeatherSkyStyle::Minimalist;
+		Stylized.StylizedBlend = 1.0f;
+		Stylized.ZenithColor = FLinearColor(0.36f, 0.56f, 0.78f, 1.0f);
+		Stylized.MiddleColor = FLinearColor(0.64f, 0.78f, 0.90f, 1.0f);
+		Stylized.HorizonColor = FLinearColor(0.92f, 0.94f, 0.96f, 1.0f);
+		Stylized.SunDiscColor = FLinearColor(1.0f, 0.98f, 0.92f, 1.0f);
+		Stylized.SunDisc = 1.0f;
+		Stylized.SunHalo = 0.25f;
+		Stylized.SunGlow = 0.20f;
+		Stylized.bUseProceduralCloudLayers = true;
+		Stylized.CloudRenderMode = EJWeatherCloudRenderMode::Procedural2DLayers;
+
+		FJWeatherCloudLayerConfig LentLayer;
+		LentLayer.LayerName = TEXT("Minimal Lenticular");
+		LentLayer.Shape.Shape = EJWeatherCloudShape::Lenticular;
+		LentLayer.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::SignedDistanceField;
+		LentLayer.Shape.Seed = 9.0f;
+		LentLayer.Shape.Coverage = 0.42f;
+		LentLayer.Shape.EdgeErosion = 0.02f;
+		LentLayer.Shape.AltitudeKm = 3.2f;
+		LentLayer.Shape.SeparationKm = 0.9f;
+		LentLayer.Shading.Shader = EJWeatherCloudShader::FlatToon;
+		LentLayer.Shading.HighlightColor = FLinearColor(0.98f, 0.98f, 0.97f, 1.0f);
+		LentLayer.Shading.MidtoneColor = FLinearColor(0.88f, 0.92f, 0.96f, 1.0f);
+		LentLayer.Shading.ShadowColor = FLinearColor(0.74f, 0.82f, 0.90f, 1.0f);
+		LentLayer.Shading.Softness = 0.08f;
+		LentLayer.Shading.RimIntensity = 0.20f;
+		LentLayer.Shading.Opacity = 0.90f;
+		Stylized.CloudLayers.Add(LentLayer);
+
+		FJWeatherCloudLayerConfig StratusVeil;
+		StratusVeil.LayerName = TEXT("Pastel Horizon Veil");
+		StratusVeil.Shape.Shape = EJWeatherCloudShape::Stratus;
+		StratusVeil.Shape.GenerationMethod = EJWeatherCloudGenerationMethod::Perlin;
+		StratusVeil.Shape.Seed = 51.0f;
+		StratusVeil.Shape.Coverage = 0.34f;
+		StratusVeil.Shape.EdgeErosion = 0.08f;
+		StratusVeil.Shape.AltitudeKm = 5.8f;
+		StratusVeil.Shape.SeparationKm = 0.7f;
+		StratusVeil.Shading.Shader = EJWeatherCloudShader::Gradient;
+		StratusVeil.Shading.HighlightColor = FLinearColor(0.96f, 0.97f, 0.98f, 1.0f);
+		StratusVeil.Shading.MidtoneColor = FLinearColor(0.84f, 0.90f, 0.95f, 1.0f);
+		StratusVeil.Shading.ShadowColor = FLinearColor(0.72f, 0.80f, 0.88f, 1.0f);
+		StratusVeil.Shading.RimIntensity = 0.0f;
+		StratusVeil.Shading.Opacity = 0.55f;
+		Stylized.CloudLayers.Add(StratusVeil);
+
+		Preset->SetFragment(Stylized);
+	});
+
 	if (!ClearPreset || !OvercastPreset || !RainPreset || !ThunderstormPreset || !HeavySnowPreset || !FoggyPreset
-		|| !AnimeClearPreset || !AnimeSunsetPreset || !ToonStormPreset || !StarryNightPreset || !AfterRainRainbowPreset)
+		|| !AnimeClearPreset || !AnimeSunsetPreset || !ToonStormPreset || !StarryNightPreset || !AfterRainRainbowPreset
+		|| !AnimeSummerPreset || !CartoonAdventurePreset || !FantasySunsetPreset || !AnimeStormPreset || !MinimalistPreset)
 	{
 		UE_LOG(LogJWeather, Error, TEXT("JWeatherStarterContentCommandlet: failed to create one or more starter presets."));
 		return 1;
@@ -2426,16 +3068,33 @@ UMaterialParameterCollection* UJWeatherStarterContentCommandlet::CreateMaterialP
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_MoonPhase, 1.0f);
 	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_NightFactor, 0.0f);
 
-	// 13 vector parameters matching FJWeatherMPCParams + moon parameters
+	// Procedural Sky & Multi-Layer Cloud Stack scalars
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_SkyStyle, 0.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_SkyBandCount, 5.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_SkyBandSoftness, 0.12f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_GradientPosA, 0.18f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_GradientPosB, 0.58f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_GradientSoftness, 0.35f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_SunDiscIntensity, 1.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_SunHaloIntensity, 0.65f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_SunGlowIntensity, 0.70f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_UseProceduralCloudLayers, 0.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_CloudRenderMode, 1.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_ActiveCloudLayerCount, 0.0f);
+	JWeatherStarterContentInternal::AddScalarParam(MPC, FJWeatherMPCParams::JW_WeatherTimeSeconds, 0.0f);
+
+	// Vector parameters matching FJWeatherMPCParams
 	const FVector DefaultSunDir = FVector(0.55, 0.35, 0.75).GetSafeNormal();
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_WindDirection, FLinearColor(1.0f, 0.0f, 0.0f, 0.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_CloudTint, FLinearColor::White);
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_AtmosphereTint, FLinearColor::White);
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_LightningColor, FLinearColor(0.85f, 0.92f, 1.0f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_ZenithColor, FLinearColor(0.08f, 0.24f, 0.72f, 1.0f));
+	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_MiddleSkyColor, FLinearColor(0.18f, 0.52f, 0.94f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_HorizonColor, FLinearColor(0.45f, 0.76f, 0.98f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_NadirColor, FLinearColor(0.04f, 0.08f, 0.18f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_SunDiscColor, FLinearColor(1.0f, 0.95f, 0.80f, 1.0f));
+	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_SunGlowColor, FLinearColor(1.0f, 0.86f, 0.58f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_CloudLitColor, FLinearColor(1.0f, 0.97f, 0.92f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_CloudShadowColor, FLinearColor(0.42f, 0.48f, 0.72f, 1.0f));
 	JWeatherStarterContentInternal::AddVectorParam(
@@ -2444,6 +3103,23 @@ UMaterialParameterCollection* UJWeatherStarterContentCommandlet::CreateMaterialP
 		FLinearColor(static_cast<float>(DefaultSunDir.X), static_cast<float>(DefaultSunDir.Y), static_cast<float>(DefaultSunDir.Z), 0.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_MoonDirection, FLinearColor(0.0f, -0.5f, 0.8660254f, 0.0f));
 	JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::JW_MoonColor, FLinearColor(0.78f, 0.86f, 1.0f, 1.0f));
+
+	// Per-layer procedural cloud stack vectors (4 simultaneous independent GPU layers)
+	for (int32 LayerIdx = 0; LayerIdx < FJWeatherMPCParams::MaxGPUCloudLayers; ++LayerIdx)
+	{
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("Meta")), FLinearColor(0.0f, 2.0f, 1.0f, 3.0f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShapeA")), FLinearColor(7.0f, 0.48f, 8.0f, 1.0f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShapeB")), FLinearColor(0.65f, 1.0f, 0.60f, 0.45f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShapeC")), FLinearColor(0.35f, 2.4f, 1.4f, 0.0f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShadeA")), FLinearColor(3.0f, 0.22f, 0.78f, 0.0f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ShadeB")), FLinearColor(0.75f, 0.35f, 0.35f, 0.30f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("Motion")), FLinearColor(0.0f, 0.0f, 0.0f, 0.10f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColLit")), FLinearColor(1.0f, 0.99f, 0.95f, 0.35f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColMid")), FLinearColor(0.76f, 0.85f, 0.96f, 0.25f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColShad")), FLinearColor(0.32f, 0.44f, 0.72f, 1.2f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColOut")), FLinearColor(0.14f, 0.20f, 0.36f, 0.785f));
+		JWeatherStarterContentInternal::AddVectorParam(MPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, TEXT("ColRim")), FLinearColor(1.0f, 0.95f, 0.82f, 1.0f));
+	}
 
 	MPC->StateId = JWeatherStarterContentInternal::MakeDeterministicGuid(TEXT("JWeather.MPC.StateId"));
 #if WITH_EDITOR
@@ -3201,6 +3877,8 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 	// Global MPC parameter reads
 	UMaterialExpressionCollectionParameter* SunDirRaw =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDirection, -2400, -160);
+	UMaterialExpressionCollectionParameter* SunSizeParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunSize, -2400, -80);
 	UMaterialExpressionCollectionParameter* MoonDirRaw =
 		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonDirection, -2400, 20);
 	UMaterialExpressionCollectionParameter* MoonColorRaw =
@@ -3261,9 +3939,23 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 	UMaterialExpressionComponentMask* MoonColorRGB = AddMaterialComponentMask(Mat, MoonColorRaw, true, true, true, false, -2140, 180);
 	UMaterialExpressionComponentMask* CloudTintRGB = AddMaterialComponentMask(Mat, CloudTintRaw, true, true, true, false, -2140, 2540);
 
-	// 1. Physical Sky Atmosphere Base (renders behind UE 5.9 Volumetric Clouds)
+	// 1. Physical Sky Atmosphere Base + Single Aligned Physical Sun Disk (LightIndex = 0, locked to Scene.AtmosphereLights[0])
 	UMaterialExpressionSkyAtmosphereViewLuminance* SkyAtmos =
 		AddMaterialExpression<UMaterialExpressionSkyAtmosphereViewLuminance>(Mat, -420, -760);
+
+	UMaterialExpressionClamp* SunSizeClamped = AddMaterialExpression<UMaterialExpressionClamp>(Mat, -1260, -640);
+	SunSizeClamped->Input.Connect(0, SunSizeParam);
+	SunSizeClamped->MinDefault = 0.2f;
+	SunSizeClamped->MaxDefault = 5.0f;
+
+	UMaterialExpressionMultiply* SunDiskDiameterDeg = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, -1040, -640);
+	SunDiskDiameterDeg->A.Connect(0, SunSizeClamped);
+	SunDiskDiameterDeg->ConstB = 1.4f;
+
+	UMaterialExpressionSkyAtmosphereLightDiskLuminance* SunDiskLum =
+		AddMaterialExpression<UMaterialExpressionSkyAtmosphereLightDiskLuminance>(Mat, -720, -640);
+	SunDiskLum->LightIndex = 0;
+	SunDiskLum->DiskAngularDiameterOverride.Connect(0, SunDiskDiameterDeg);
 
 	// 2. Textured Moon Disc with scalable JW_MoonSize (0.2..5.0) and crisp phase shading (zero dark ball)
 	const FCustomPinArg MoonUVInputs[] = {
@@ -3358,17 +4050,43 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 	UMaterialExpressionCustom* CloudsShadeExpr = AddCustomExpression(
 		Mat, TEXT("BackdropMultiClouds"), CMOT_Float4, GBackdropCloudsShadeHLSL, CloudShadeInputs, -420, 1680);
 
-	// Final Composite -> EmissiveColor (gently dim daytime sky luminance during storms; clouds cover stars/skybox/moon/rainbow)
+	// Final Composite -> EmissiveColor (single aligned physical sun disk; smooth overcast desaturation & brooding storm deck at high Storminess)
 	static constexpr const TCHAR* CompositeHLSL = TEXT(
+		"float RayLen = length(Ray);\n"
+		"float3 D = (RayLen > 1e-5) ? (Ray / RayLen) : float3(0.0, 0.0, 1.0);\n"
+		"float Night = saturate(NightFactor);\n"
+		"float DayAmt = 1.0 - Night;\n"
 		"float Storminess = saturate(CloudLightAttenuation);\n"
-		"float StormSkyDim = lerp(1.0, 0.52, Storminess * (1.0 - saturate(NightFactor)));\n"
-		"float3 SkyBase = max(SkyAtmos, 0.0) * StormSkyDim + Stars * saturate(1.0 - MoonOcc);\n"
+		"float StormCurve = smoothstep(0.05, 1.0, Storminess);\n"
+		"float StormSkyDim = lerp(1.0, 0.52, StormCurve * DayAmt);\n"
+		"float StormSunVis = pow(max(1.0 - StormCurve, 0.0), 2.2);\n"
+		"float3 PhysSky = max(SkyAtmos, 0.0) + max(SunDiskLum, 0.0) * (DayAmt * StormSunVis);\n"
+		"if (StormCurve > 0.001)\n"
+		"{\n"
+		"    float Elev = saturate(D.z);\n"
+		"    float Lum = dot(PhysSky, float3(0.2126, 0.7152, 0.0722));\n"
+		"    float3 Desat = float3(Lum, Lum, Lum) * float3(0.90, 0.94, 1.02);\n"
+		"    float3 StormZen = lerp(float3(0.07, 0.09, 0.13), float3(0.012, 0.016, 0.028), Night);\n"
+		"    float3 StormHor = lerp(float3(0.19, 0.22, 0.27), float3(0.028, 0.036, 0.058), Night);\n"
+		"    float3 OvercastGrad = lerp(StormHor, StormZen, pow(Elev, 0.62));\n"
+		"    float2 P = D.xy / max(D.z + 0.18, 0.18);\n"
+		"    float W1 = sin(P.x * 2.1 + cos(P.y * 1.9 + Time * 0.04)) * 0.5 + 0.5;\n"
+		"    float W2 = cos(P.y * 3.7 - sin(P.x * 3.1 - Time * 0.05)) * 0.5 + 0.5;\n"
+		"    float3 OvercastDeck = OvercastGrad * lerp(0.76, 1.24, saturate(W1 * 0.62 + W2 * 0.38));\n"
+		"    float3 Dimmed = lerp(PhysSky, Desat, StormCurve * 0.72) * StormSkyDim;\n"
+		"    PhysSky = lerp(Dimmed, OvercastDeck, StormCurve * 0.84 * saturate(D.z * 6.0 + 0.25));\n"
+		"}\n"
+		"float3 SkyBase = PhysSky + Stars * (saturate(1.0 - MoonOcc) * lerp(1.0, 0.10, StormCurve));\n"
 		"float3 OptBox = SkyboxRGB * max(SkyboxExposure, 0.0);\n"
-		"float3 Blended = lerp(SkyBase, OptBox, saturate(SkyboxBlend)) + MoonRGB + Rainbow;\n"
-		"return lerp(Blended, Clouds.rgb, saturate(Clouds.a * saturate(PaintedCloudOpacity)));"
+		"float3 Blended = lerp(SkyBase, OptBox, saturate(SkyboxBlend)) + MoonRGB * lerp(1.0, 0.25, StormCurve) + Rainbow * (1.0 - StormCurve * 0.85);\n"
+		"float EffCloudOpacity = max(saturate(PaintedCloudOpacity), StormCurve * 0.78);\n"
+		"return lerp(Blended, Clouds.rgb, saturate(Clouds.a * EffCloudOpacity));"
 	);
 	const FCustomPinArg CompositeInputs[] = {
+		{ TEXT("Ray"), Ray, 0 },
+		{ TEXT("Time"), TimeExpr, 0 },
 		{ TEXT("SkyAtmos"), SkyAtmos, 0 },
+		{ TEXT("SunDiskLum"), SunDiskLum, 0 },
 		{ TEXT("Stars"), ProceduralStarsExpr, 0 },
 		{ TEXT("MoonOcc"), MoonOcc, 0 },
 		{ TEXT("SkyboxRGB"), OptionalSkyboxSample, 0 },
@@ -3397,11 +4115,11 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateSkyBackdropMaterial(
 UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 	const FString& MountPath,
 	UMaterialParameterCollection* SourceMPC,
-	UTexture2D* CumulusTex,
-	UTexture2D* CirrusTex,
-	UTexture2D* AnvilTex,
-	UTexture2D* LenticularTex,
-	UTexture2D* MoonTex,
+	UTexture2D* /*CumulusTex*/,
+	UTexture2D* /*CirrusTex*/,
+	UTexture2D* /*AnvilTex*/,
+	UTexture2D* /*LenticularTex*/,
+	UTexture2D* /*MoonTex*/,
 	UTexture2D* DefaultSkyboxTex)
 {
 	const FString PackageName = MountPath + TEXT("/Materials/M_JWeather_AnimeSky");
@@ -3429,186 +4147,150 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 	Mat->GetEditorOnlyData()->EmissiveColor.Expression = nullptr;
 
 	// Outward view ray (-CameraVectorWS normalized)
-	UMaterialExpressionCameraVectorWS* CamVec = AddMaterialExpression<UMaterialExpressionCameraVectorWS>(Mat, -2400, -900);
-	UMaterialExpressionMultiply* NegCamVec = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, -2180, -900);
+	UMaterialExpressionCameraVectorWS* CamVec = AddMaterialExpression<UMaterialExpressionCameraVectorWS>(Mat, -2600, -900);
+	UMaterialExpressionMultiply* NegCamVec = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, -2380, -900);
 	NegCamVec->A.Connect(0, CamVec);
 	NegCamVec->ConstB = -1.0f;
-	UMaterialExpressionNormalize* Ray = AddMaterialExpression<UMaterialExpressionNormalize>(Mat, -1980, -900);
+	UMaterialExpressionNormalize* Ray = AddMaterialExpression<UMaterialExpressionNormalize>(Mat, -2180, -900);
 	Ray->VectorInput.Connect(0, NegCamVec);
 
-	UMaterialExpressionTime* TimeExpr = AddMaterialExpression<UMaterialExpressionTime>(Mat, -2400, 1280);
+	UMaterialExpressionTime* TimeExpr = AddMaterialExpression<UMaterialExpressionTime>(Mat, -2600, 1280);
 	TimeExpr->bIgnorePause = false;
 
-	// Global MPC parameter reads
-	UMaterialExpressionCollectionParameter* ZenithRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_ZenithColor, -2400, -700);
-	UMaterialExpressionCollectionParameter* HorizonRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_HorizonColor, -2400, -560);
-	UMaterialExpressionCollectionParameter* NadirRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NadirColor, -2400, -420);
-	UMaterialExpressionCollectionParameter* HorizonExpParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_HorizonExponent, -2400, -280);
-	UMaterialExpressionCollectionParameter* CelBandsParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CelShadingBands, -2400, -140);
-	UMaterialExpressionCollectionParameter* SunDirRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDirection, -2400, 20);
-	UMaterialExpressionCollectionParameter* SunSizeParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDiscSize, -2400, 160);
-	UMaterialExpressionCollectionParameter* SunSizeScaleParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunSize, -2400, 230);
-	UMaterialExpressionCollectionParameter* SunSharpParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDiscSharpness, -2400, 300);
-	UMaterialExpressionCollectionParameter* SunColorRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDiscColor, -2400, 440);
-	UMaterialExpressionCollectionParameter* MoonDirRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonDirection, -2400, 620);
-	UMaterialExpressionCollectionParameter* MoonColorRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonColor, -2400, 760);
-	UMaterialExpressionCollectionParameter* MoonPhaseParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonPhase, -2400, 900);
-	UMaterialExpressionCollectionParameter* MoonSizeParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonSize, -2400, 970);
-	UMaterialExpressionCollectionParameter* NightFactorParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NightFactor, -2400, 1040);
-	UMaterialExpressionCollectionParameter* MilkyWayIntParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MilkyWayIntensity, -2400, 1180);
-	UMaterialExpressionCollectionParameter* StarIntParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_StarfieldIntensity, -2400, 1420);
-	UMaterialExpressionCollectionParameter* RainbowIntParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_RainbowIntensity, -2400, 1560);
-	UMaterialExpressionCollectionParameter* CloudCovParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudCoverage, -2400, 1740);
-	UMaterialExpressionCollectionParameter* CloudLightAttenParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudLightAttenuation, -2400, 1810);
-	UMaterialExpressionCollectionParameter* CirrusCovParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CirrusCoverage, -2400, 1880);
-	UMaterialExpressionCollectionParameter* CumulusWeightParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CumulusWeight, -2400, 2020);
-	UMaterialExpressionCollectionParameter* ToweringWeightParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_ToweringWeight, -2400, 2160);
-	UMaterialExpressionCollectionParameter* MackerelWeightParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MackerelWeight, -2400, 2300);
-	UMaterialExpressionCollectionParameter* StratusWeightParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_StratusWeight, -2400, 2440);
-	UMaterialExpressionCollectionParameter* AnvilWeightParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_AnvilStormWeight, -2400, 2510);
-	UMaterialExpressionCollectionParameter* LenticularWeightParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_LenticularWeight, -2400, 2580);
-	UMaterialExpressionCollectionParameter* PaintedOpacityParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_PaintedCloudOpacity, -2400, 2650);
-	UMaterialExpressionCollectionParameter* CloudDriftParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudWindDrift, -2400, 2720);
-	UMaterialExpressionCollectionParameter* CloudScaleParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudScaleMultiplier, -2400, 2860);
-	UMaterialExpressionCollectionParameter* CloudSeedParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudVariationSeed, -2400, 2930);
-	UMaterialExpressionCollectionParameter* CloudShapeWarpParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudShapeWarp, -2400, 3000);
-	UMaterialExpressionCollectionParameter* CloudCrispParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudEdgeCrispness, -2400, 3070);
-	UMaterialExpressionCollectionParameter* CloudLitRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudLitColor, -2400, 3140);
-	UMaterialExpressionCollectionParameter* CloudShadowRaw =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudShadowColor, -2400, 3280);
-	UMaterialExpressionCollectionParameter* RimStrengthParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_RimLightStrength, -2400, 3420);
-	UMaterialExpressionCollectionParameter* NightCloudVisParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NightCloudVisibility, -2400, 3560);
-	UMaterialExpressionCollectionParameter* SkyboxBlendParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyboxBlend, -2400, 3700);
-	UMaterialExpressionCollectionParameter* SkyboxExposureParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyboxExposure, -2400, 3840);
-	UMaterialExpressionCollectionParameter* SkyboxRotRadParam =
-		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyboxRotationRad, -2400, 3980);
+	// Physical sky luminance & aligned physical sun disk (used ONLY when SkyStyle == Physical so Physical Sky + Procedural Clouds has 1 aligned sun!)
+	UMaterialExpressionSkyAtmosphereViewLuminance* SkyAtmos =
+		AddMaterialExpression<UMaterialExpressionSkyAtmosphereViewLuminance>(Mat, -2180, -1100);
+	UMaterialExpressionCollectionParameter* SunSizeScaleParamEarly =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunSize, -2600, -1240);
+	UMaterialExpressionClamp* AnimeSunSizeClamped = AddMaterialExpression<UMaterialExpressionClamp>(Mat, -2380, -1240);
+	AnimeSunSizeClamped->Input.Connect(0, SunSizeScaleParamEarly);
+	AnimeSunSizeClamped->MinDefault = 0.2f;
+	AnimeSunSizeClamped->MaxDefault = 5.0f;
+	UMaterialExpressionMultiply* AnimeSunDiskDiam = AddMaterialExpression<UMaterialExpressionMultiply>(Mat, -2180, -1240);
+	AnimeSunDiskDiam->A.Connect(0, AnimeSunSizeClamped);
+	AnimeSunDiskDiam->ConstB = 1.4f;
+	UMaterialExpressionSkyAtmosphereLightDiskLuminance* AnimeSunDiskLum =
+		AddMaterialExpression<UMaterialExpressionSkyAtmosphereLightDiskLuminance>(Mat, -1960, -1240);
+	AnimeSunDiskLum->LightIndex = 0;
+	AnimeSunDiskLum->DiskAngularDiameterOverride.Connect(0, AnimeSunDiskDiam);
 
-	UMaterialExpressionComponentMask* ZenithColor = AddMaterialComponentMask(Mat, ZenithRaw, true, true, true, false, -2140, -700);
-	UMaterialExpressionComponentMask* HorizonColor = AddMaterialComponentMask(Mat, HorizonRaw, true, true, true, false, -2140, -560);
-	UMaterialExpressionComponentMask* NadirColor = AddMaterialComponentMask(Mat, NadirRaw, true, true, true, false, -2140, -420);
-	UMaterialExpressionComponentMask* SunDirRGB = AddMaterialComponentMask(Mat, SunDirRaw, true, true, true, false, -2140, 20);
-	UMaterialExpressionComponentMask* SunDiscColor = AddMaterialComponentMask(Mat, SunColorRaw, true, true, true, false, -2140, 440);
-	UMaterialExpressionComponentMask* MoonDirRGB = AddMaterialComponentMask(Mat, MoonDirRaw, true, true, true, false, -2140, 620);
-	UMaterialExpressionComponentMask* MoonColorRGB = AddMaterialComponentMask(Mat, MoonColorRaw, true, true, true, false, -2140, 760);
-	UMaterialExpressionComponentMask* CloudLitColor = AddMaterialComponentMask(Mat, CloudLitRaw, true, true, true, false, -2140, 3140);
-	UMaterialExpressionComponentMask* CloudShadowColor = AddMaterialComponentMask(Mat, CloudShadowRaw, true, true, true, false, -2140, 3280);
+	// Global Sky & Scene MPC parameters
+	UMaterialExpressionCollectionParameter* ZenithRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_ZenithColor, -2600, -760);
+	UMaterialExpressionCollectionParameter* MiddleRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MiddleSkyColor, -2600, -640);
+	UMaterialExpressionCollectionParameter* HorizonRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_HorizonColor, -2600, -520);
+	UMaterialExpressionCollectionParameter* NadirRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NadirColor, -2600, -400);
+	UMaterialExpressionCollectionParameter* SkyStyleParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyStyle, -2600, -280);
+	UMaterialExpressionCollectionParameter* HorizonExpParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_HorizonExponent, -2600, -180);
+	UMaterialExpressionCollectionParameter* SkyBandCountParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyBandCount, -2600, -80);
+	UMaterialExpressionCollectionParameter* SkyBandSoftParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyBandSoftness, -2600, 20);
+	UMaterialExpressionCollectionParameter* GradPosAParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_GradientPosA, -2600, 120);
+	UMaterialExpressionCollectionParameter* GradPosBParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_GradientPosB, -2600, 220);
+	UMaterialExpressionCollectionParameter* GradSoftParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_GradientSoftness, -2600, 320);
 
-	// 1. Anime Sky Gradient + Nadir + Scalable Crisp Sun Disc & Halo + Gentle Storm Sky Dimming
-	static constexpr const TCHAR* AnimeSkyBaseHLSL = TEXT(
-		"float RayLen = length(Ray);\n"
-		"float3 D = (RayLen > 1e-5) ? (Ray / RayLen) : float3(0.0, 0.0, 1.0);\n"
-		"float SLen = length(SunDir);\n"
-		"float3 S = (SLen > 1e-4) ? (SunDir / SLen) : float3(0.0, 0.5, 0.866);\n"
-		"float Night = saturate(NightFactor);\n"
-		"float Storminess = saturate(CloudLightAttenuation);\n"
-		"float StormSkyDim = lerp(1.0, 0.52, Storminess * (1.0 - Night));\n"
-		"float3 NightZenith = float3(0.01, 0.02, 0.09);\n"
-		"float3 NightHorizon = float3(0.04, 0.08, 0.22);\n"
-		"float3 NightNadir = float3(0.005, 0.01, 0.03);\n"
-		"float3 ZCol = lerp(ZenithColor, NightZenith, Night);\n"
-		"float3 HCol = lerp(HorizonColor, NightHorizon, Night);\n"
-		"float3 NCol = lerp(NadirColor, NightNadir, Night);\n"
-		"float Elev = saturate(D.z);\n"
-		"float Grad = pow(max(1.0 - Elev, 0.0001), max(HorizonExp, 0.1));\n"
-		"if (CelBands >= 2.0) { Grad = floor(Grad * CelBands) / CelBands; }\n"
-		"float3 Upper = lerp(ZCol, HCol, Grad);\n"
-		"float Below = saturate(-D.z * 4.0);\n"
-		"float3 Base = lerp(Upper, NCol, Below) * StormSkyDim;\n"
-		"float SunDot = saturate(dot(D, S));\n"
-		"float SS = clamp(SunSizeScale, 0.2, 5.0);\n"
-		"float EffSunRadius = clamp(SunSize * SS, 0.0005, 0.45);\n"
-		"float EffSharp = max(SunSharpness / sqrt(SS), 4.0);\n"
-		"float Disc = saturate((SunDot - (1.0 - EffSunRadius)) * EffSharp);\n"
-		"float SunAng = acos(clamp(SunDot, -1.0, 1.0));\n"
-		"float HaloT = SunAng / max(SS, 0.2);\n"
-		"float Halo = exp(-HaloT * HaloT * 6.0) * 0.45;\n"
-		"float StormSunDim = lerp(1.0, 0.45, Storminess);\n"
-		"float3 SunContrib = SunColor * ((Disc * 1.8 + Halo) * (1.0 - Night) * StormSunDim);\n"
-		"return Base + SunContrib;"
+	UMaterialExpressionCollectionParameter* SunDirRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDirection, -2600, 440);
+	UMaterialExpressionCollectionParameter* SunDiscIntParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDiscIntensity, -2600, 540);
+	UMaterialExpressionCollectionParameter* SunSizeParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDiscSize, -2600, 640);
+	UMaterialExpressionCollectionParameter* SunSizeScaleParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunSize, -2600, 740);
+	UMaterialExpressionCollectionParameter* SunSharpParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDiscSharpness, -2600, 840);
+	UMaterialExpressionCollectionParameter* SunColorRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDiscColor, -2600, 940);
+	UMaterialExpressionCollectionParameter* SunGlowColorRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunGlowColor, -2600, 1040);
+	UMaterialExpressionCollectionParameter* SunHaloIntParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunHaloIntensity, -2600, 1140);
+	UMaterialExpressionCollectionParameter* SunGlowIntParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunGlowIntensity, -2600, 1240);
+
+	UMaterialExpressionCollectionParameter* MoonDirRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonDirection, -2600, 1400);
+	UMaterialExpressionCollectionParameter* MoonColorRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonColor, -2600, 1520);
+	UMaterialExpressionCollectionParameter* MoonPhaseParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonPhase, -2600, 1640);
+	UMaterialExpressionCollectionParameter* MoonSizeParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonSize, -2600, 1740);
+	UMaterialExpressionCollectionParameter* NightFactorParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NightFactor, -2600, 1840);
+	UMaterialExpressionCollectionParameter* MilkyWayIntParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MilkyWayIntensity, -2600, 1940);
+	UMaterialExpressionCollectionParameter* StarIntParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_StarfieldIntensity, -2600, 2040);
+	UMaterialExpressionCollectionParameter* RainbowIntParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_RainbowIntensity, -2600, 2140);
+	UMaterialExpressionCollectionParameter* CloudLightAttenParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudLightAttenuation, -2600, 2240);
+	UMaterialExpressionCollectionParameter* LightningFlashParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_LightningFlash, -2600, 2340);
+	UMaterialExpressionCollectionParameter* LightningColorRaw = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_LightningColor, -2600, 2440);
+	UMaterialExpressionCollectionParameter* UseProcLayersParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_UseProceduralCloudLayers, -2600, 2540);
+	UMaterialExpressionCollectionParameter* RenderModeParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudRenderMode, -2600, 2640);
+	UMaterialExpressionCollectionParameter* WeatherTimeParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_WeatherTimeSeconds, -2600, 2740);
+	UMaterialExpressionCollectionParameter* SkyboxBlendParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyboxBlend, -2600, 2860);
+	UMaterialExpressionCollectionParameter* SkyboxExposureParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyboxExposure, -2600, 2960);
+	UMaterialExpressionCollectionParameter* SkyboxRotRadParam = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SkyboxRotationRad, -2600, 3060);
+
+	UMaterialExpressionComponentMask* ZenithColor = AddMaterialComponentMask(Mat, ZenithRaw, true, true, true, false, -2300, -760);
+	UMaterialExpressionComponentMask* MiddleColor = AddMaterialComponentMask(Mat, MiddleRaw, true, true, true, false, -2300, -640);
+	UMaterialExpressionComponentMask* HorizonColor = AddMaterialComponentMask(Mat, HorizonRaw, true, true, true, false, -2300, -520);
+	UMaterialExpressionComponentMask* NadirColor = AddMaterialComponentMask(Mat, NadirRaw, true, true, true, false, -2300, -400);
+	UMaterialExpressionComponentMask* SunDirRGB = AddMaterialComponentMask(Mat, SunDirRaw, true, true, true, false, -2300, 440);
+	UMaterialExpressionComponentMask* SunDiscColor = AddMaterialComponentMask(Mat, SunColorRaw, true, true, true, false, -2300, 940);
+	UMaterialExpressionComponentMask* SunGlowColor = AddMaterialComponentMask(Mat, SunGlowColorRaw, true, true, true, false, -2300, 1040);
+	UMaterialExpressionComponentMask* MoonDirRGB = AddMaterialComponentMask(Mat, MoonDirRaw, true, true, true, false, -2300, 1400);
+	UMaterialExpressionComponentMask* MoonColorRGB = AddMaterialComponentMask(Mat, MoonColorRaw, true, true, true, false, -2300, 1520);
+	UMaterialExpressionComponentMask* LightningColorRGB = AddMaterialComponentMask(Mat, LightningColorRaw, true, true, true, false, -2300, 2440);
+
+	// 1. 100% Procedural Sky Base supporting all 7 Sky Styles (via /Plugin/JWeather/Private/JWeatherProceduralSky.ush)
+	static const TCHAR* SkyIncludes[] = { TEXT("/Plugin/JWeather/Private/JWeatherProceduralSky.ush") };
+	static constexpr const TCHAR* CallProceduralSkyHLSL = TEXT(
+		"return JW_EvalProceduralSky(\n"
+		"    Ray, SkyAtmos, SkyAtmosSunDisk, SunDir,\n"
+		"    HorizonColor, MiddleColor, ZenithColor, NadirColor,\n"
+		"    SunDiscColor, SunGlowColor,\n"
+		"    SkyStyle, HorizonExp, SkyBandCount, SkyBandSoftness,\n"
+		"    GradPosA, GradPosB, GradSoftness,\n"
+		"    SunDiscInt, SunDiscSize, SunSizeScale, SunSharpness,\n"
+		"    SunHaloInt, SunGlowInt,\n"
+		"    NightFactor, Storminess, WeatherTime);"
 	);
 	const FCustomPinArg SkyBaseInputs[] = {
 		{ TEXT("Ray"), Ray, 0 },
+		{ TEXT("SkyAtmos"), SkyAtmos, 0 },
+		{ TEXT("SkyAtmosSunDisk"), AnimeSunDiskLum, 0 },
 		{ TEXT("SunDir"), SunDirRGB, 0 },
-		{ TEXT("ZenithColor"), ZenithColor, 0 },
 		{ TEXT("HorizonColor"), HorizonColor, 0 },
+		{ TEXT("MiddleColor"), MiddleColor, 0 },
+		{ TEXT("ZenithColor"), ZenithColor, 0 },
 		{ TEXT("NadirColor"), NadirColor, 0 },
+		{ TEXT("SunDiscColor"), SunDiscColor, 0 },
+		{ TEXT("SunGlowColor"), SunGlowColor, 0 },
+		{ TEXT("SkyStyle"), SkyStyleParam, 0 },
 		{ TEXT("HorizonExp"), HorizonExpParam, 0 },
-		{ TEXT("CelBands"), CelBandsParam, 0 },
-		{ TEXT("SunSize"), SunSizeParam, 0 },
+		{ TEXT("SkyBandCount"), SkyBandCountParam, 0 },
+		{ TEXT("SkyBandSoftness"), SkyBandSoftParam, 0 },
+		{ TEXT("GradPosA"), GradPosAParam, 0 },
+		{ TEXT("GradPosB"), GradPosBParam, 0 },
+		{ TEXT("GradSoftness"), GradSoftParam, 0 },
+		{ TEXT("SunDiscInt"), SunDiscIntParam, 0 },
+		{ TEXT("SunDiscSize"), SunSizeParam, 0 },
 		{ TEXT("SunSizeScale"), SunSizeScaleParam, 0 },
 		{ TEXT("SunSharpness"), SunSharpParam, 0 },
-		{ TEXT("SunColor"), SunDiscColor, 0 },
+		{ TEXT("SunHaloInt"), SunHaloIntParam, 0 },
+		{ TEXT("SunGlowInt"), SunGlowIntParam, 0 },
 		{ TEXT("NightFactor"), NightFactorParam, 0 },
-		{ TEXT("CloudLightAttenuation"), CloudLightAttenParam, 0 }
+		{ TEXT("Storminess"), CloudLightAttenParam, 0 },
+		{ TEXT("WeatherTime"), WeatherTimeParam, 0 }
 	};
 	UMaterialExpressionCustom* SkyBaseExpr = AddCustomExpression(
-		Mat, TEXT("AnimeSkyBase"), CMOT_Float3, AnimeSkyBaseHLSL, SkyBaseInputs, -580, -680);
+		Mat, TEXT("ProceduralSky7Styles"), CMOT_Float3, CallProceduralSkyHLSL, SkyBaseInputs, -680, -680, SkyIncludes);
 
-	// 2. Scalable Textured Moon Disc (BEHIND clouds so anime clouds pass in front of and eclipse it!)
-	const FCustomPinArg MoonUVInputs[] = {
+	// 2. 100% Procedural Moon Disc (zero moon texture!)
+	static constexpr const TCHAR* CallProceduralMoonHLSL = TEXT(
+		"float RayLen = length(Ray);\n"
+		"float3 D = (RayLen > 1e-5) ? (Ray / RayLen) : float3(0.0, 0.0, 1.0);\n"
+		"return JW_EvalProceduralMoon(D, MoonDir, MoonColor, MoonPhase, MoonSize, NightFactor, (int)floor(SkyStyle + 0.5));"
+	);
+	const FCustomPinArg MoonInputs[] = {
 		{ TEXT("Ray"), Ray, 0 },
 		{ TEXT("MoonDir"), MoonDirRGB, 0 },
-		{ TEXT("MoonSize"), MoonSizeParam, 0 }
-	};
-	UMaterialExpressionCustom* MoonUVExpr = AddCustomExpression(
-		Mat, TEXT("MoonDiscUV"), CMOT_Float3, GMoonDiscUVHLSL, MoonUVInputs, -1580, 620);
-	UMaterialExpressionComponentMask* MoonUV2 = AddMaterialComponentMask(Mat, MoonUVExpr, true, true, false, false, -1340, 620);
-	UMaterialExpressionTextureSample* MoonTexSample = AddTextureSample(Mat, MoonTex, MoonUV2, 0, -1120, 620);
-
-	const FCustomPinArg MoonShadeInputs[] = {
-		{ TEXT("Ray"), Ray, 0 },
-		{ TEXT("MoonDir"), MoonDirRGB, 0 },
-		{ TEXT("MoonUV"), MoonUVExpr, 0 },
-		{ TEXT("MoonTex"), MoonTexSample, 0 },
 		{ TEXT("MoonColor"), MoonColorRGB, 0 },
 		{ TEXT("MoonPhase"), MoonPhaseParam, 0 },
 		{ TEXT("MoonSize"), MoonSizeParam, 0 },
-		{ TEXT("NightFactor"), NightFactorParam, 0 }
+		{ TEXT("NightFactor"), NightFactorParam, 0 },
+		{ TEXT("SkyStyle"), SkyStyleParam, 0 }
 	};
 	UMaterialExpressionCustom* MoonShadeExpr = AddCustomExpression(
-		Mat, TEXT("MoonShade"), CMOT_Float4, GMoonShadeHLSL, MoonShadeInputs, -720, 620);
-	UMaterialExpressionComponentMask* MoonRGB = AddMaterialComponentMask(Mat, MoonShadeExpr, true, true, true, false, -460, 580);
-	UMaterialExpressionComponentMask* MoonOcc = AddMaterialComponentMask(Mat, MoonShadeExpr, false, false, false, true, -460, 720);
+		Mat, TEXT("ProceduralMoon"), CMOT_Float4, CallProceduralMoonHLSL, MoonInputs, -680, 620, SkyIncludes);
+	UMaterialExpressionComponentMask* MoonRGB = AddMaterialComponentMask(Mat, MoonShadeExpr, true, true, true, false, -420, 580);
+	UMaterialExpressionComponentMask* MoonOcc = AddMaterialComponentMask(Mat, MoonShadeExpr, false, false, false, true, -420, 720);
 
-	// 3. 100% Procedural Starry Night (3D unit-sphere hash stars + Milky Way FBM + dust lanes + shooting stars)
+	// 3. 100% Procedural Starry Night
 	const FCustomPinArg StarryInputs[] = {
 		{ TEXT("Ray"), Ray, 0 },
 		{ TEXT("Time"), TimeExpr, 0 },
@@ -3617,9 +4299,9 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 		{ TEXT("MilkyWayIntensity"), MilkyWayIntParam, 0 }
 	};
 	UMaterialExpressionCustom* ProceduralStarsExpr = AddCustomExpression(
-		Mat, TEXT("ProceduralStarryNight"), CMOT_Float3, GProceduralStarryNightHLSL, StarryInputs, -580, -280);
+		Mat, TEXT("ProceduralStarryNight"), CMOT_Float3, GProceduralStarryNightHLSL, StarryInputs, -680, -240);
 
-	// 4. Optional Equirectangular Skybox Texture Parameter (blended over procedural sky base by JW_SkyboxBlend)
+	// 4. Optional Equirectangular Skybox Texture Parameter (only blended when SkyboxBlend > 0)
 	const FCustomPinArg SkyboxUVInputs[] = {
 		{ TEXT("Ray"), Ray, 0 },
 		{ TEXT("SkyboxRotRad"), SkyboxRotRadParam, 0 }
@@ -3628,68 +4310,85 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 		Mat, TEXT("SkyboxEquirectUV"), CMOT_Float2, GSkyboxEquirectUVHLSL, SkyboxUVInputs, -1580, -80);
 	UMaterialExpressionTextureSampleParameter2D* OptionalSkyboxSample = AddTextureSampleParameter2D(
 		Mat, TEXT("OptionalSkyboxTexture"), DefaultSkyboxTex, SkyboxUVExpr, 0, -1240, -80, TEXT("Skybox"));
-	// Explicit MipLevel 0 prevents 1px vertical seam artifacts where atan2 wraps U from 1 to 0.
 	OptionalSkyboxSample->MipValueMode = TMVM_MipLevel;
 	OptionalSkyboxSample->ConstMipValue = 0;
 
-	// 5. Double Rainbow (behind foreground anime clouds)
+	// 5. 100% Procedural Double Rainbow
 	const FCustomPinArg RainbowInputs[] = {
 		{ TEXT("Ray"), Ray, 0 },
 		{ TEXT("SunDir"), SunDirRGB, 0 },
 		{ TEXT("Intensity"), RainbowIntParam, 0 }
 	};
 	UMaterialExpressionCustom* RainbowExpr = AddCustomExpression(
-		Mat, TEXT("DoubleRainbow"), CMOT_Float3, GDoubleRainbowHLSL, RainbowInputs, -580, 1180);
+		Mat, TEXT("DoubleRainbow"), CMOT_Float3, GDoubleRainbowHLSL, RainbowInputs, -680, 1080);
 
-	// 6. Simultaneous 7-Layer Domain-Warped Stylized Anime Cloud Projections (4 texture objects total -> D3D11/SM6 safe)
-	UMaterialExpressionTextureObject* CumulusTexObj = AddTextureObject(Mat, CumulusTex, -1280, 1840);
-	UMaterialExpressionTextureObject* CirrusTexObj = AddTextureObject(Mat, CirrusTex, -1280, 2080);
-	UMaterialExpressionTextureObject* AnvilTexObj = AddTextureObject(Mat, AnvilTex, -1280, 2320);
-	UMaterialExpressionTextureObject* LenticularTexObj = AddTextureObject(Mat, LenticularTex, -1280, 2560);
+	// 6. Runtime CA & Voxel Simulation Data Buffers (neutral 1x1 engine fallback, live-populated by CPU CA/Voxel sims)
+	UTexture2D* NeutralDataFallback = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
+	if (!NeutralDataFallback)
+	{
+		NeutralDataFallback = DefaultSkyboxTex;
+	}
+	UMaterialExpressionTextureObjectParameter* CABufferParam = AddTextureObjectParameter(
+		Mat, TEXT("CloudCABuffer"), NeutralDataFallback, -1720, 1800, TEXT("ProceduralSimBuffers"));
+	UMaterialExpressionScalarParameter* CABufferValidParam = AddScalarParameter(
+		Mat, TEXT("CloudCABufferValid"), 0.0f, -1720, 1980, TEXT("ProceduralSimBuffers"));
+	UMaterialExpressionTextureObjectParameter* VoxelBufferParam = AddTextureObjectParameter(
+		Mat, TEXT("CloudVoxelBuffer"), NeutralDataFallback, -1720, 2140, TEXT("ProceduralSimBuffers"));
+	UMaterialExpressionScalarParameter* VoxelBufferValidParam = AddScalarParameter(
+		Mat, TEXT("CloudVoxelBufferValid"), 0.0f, -1720, 2320, TEXT("ProceduralSimBuffers"));
 
-	const FCustomPinArg CloudShadeInputs[] = {
-		{ TEXT("Ray"), Ray, 0 },
-		{ TEXT("SunDir"), SunDirRGB, 0 },
-		{ TEXT("MoonDir"), MoonDirRGB, 0 },
-		{ TEXT("SunColor"), SunDiscColor, 0 },
-		{ TEXT("MoonColor"), MoonColorRGB, 0 },
-		{ TEXT("CumulusTex"), CumulusTexObj, 0 },
-		{ TEXT("CirrusTex"), CirrusTexObj, 0 },
-		{ TEXT("AnvilTex"), AnvilTexObj, 0 },
-		{ TEXT("LenticularTex"), LenticularTexObj, 0 },
-		{ TEXT("CloudCoverage"), CloudCovParam, 0 },
-		{ TEXT("CloudLightAttenuation"), CloudLightAttenParam, 0 },
-		{ TEXT("CumulusWeight"), CumulusWeightParam, 0 },
-		{ TEXT("ToweringWeight"), ToweringWeightParam, 0 },
-		{ TEXT("MackerelWeight"), MackerelWeightParam, 0 },
-		{ TEXT("CirrusCoverage"), CirrusCovParam, 0 },
-		{ TEXT("StratusWeight"), StratusWeightParam, 0 },
-		{ TEXT("AnvilStormWeight"), AnvilWeightParam, 0 },
-		{ TEXT("LenticularWeight"), LenticularWeightParam, 0 },
-		{ TEXT("CloudDrift"), CloudDriftParam, 0 },
-		{ TEXT("CloudScale"), CloudScaleParam, 0 },
-		{ TEXT("CloudVariationSeed"), CloudSeedParam, 0 },
-		{ TEXT("CloudShapeWarp"), CloudShapeWarpParam, 0 },
-		{ TEXT("Crispness"), CloudCrispParam, 0 },
-		{ TEXT("CelBands"), CelBandsParam, 0 },
-		{ TEXT("CloudLitColor"), CloudLitColor, 0 },
-		{ TEXT("CloudShadowColor"), CloudShadowColor, 0 },
-		{ TEXT("RimStrength"), RimStrengthParam, 0 },
-		{ TEXT("NightFactor"), NightFactorParam, 0 },
-		{ TEXT("NightCloudVis"), NightCloudVisParam, 0 }
-	};
-	UMaterialExpressionCustom* CloudsShadeExpr = AddCustomExpression(
-		Mat, TEXT("AnimeMultiClouds"), CMOT_Float4, GAnimeCloudsShadeHLSL, CloudShadeInputs, -580, 2240);
-
-	// Final Composite (Clouds pass IN FRONT of Stars, Optional Skybox, Sun, Moon, and Rainbow;
-	// UE 5.9 3D Volumetric Clouds render IN FRONT of the entire dome because bIsSky = true!)
-	static constexpr const TCHAR* AnimeCompositeHLSL = TEXT(
-		"float3 Behind = SkyBase + Stars * saturate(1.0 - MoonOcc);\n"
+	// 7. Single-loop 4-Layer 100% Procedural Cloud Stack (keeps compiled HLSL compact & fast on both SM5 and SM6!)
+	static const TCHAR* CloudIncludes[] = { TEXT("/Plugin/JWeather/Private/JWeatherProceduralClouds.ush") };
+	static constexpr const TCHAR* CallCloudStackHLSL = TEXT(
+		"float StormCurve = smoothstep(0.05, 1.0, saturate(Storminess));\n"
+		"float3 Behind = SkyBase + Stars * (saturate(1.0 - MoonOcc) * lerp(1.0, 0.10, StormCurve));\n"
 		"float3 OptBox = SkyboxRGB * max(SkyboxExposure, 0.0);\n"
-		"float3 Blended = lerp(Behind, OptBox, saturate(SkyboxBlend)) + MoonRGB + Rainbow;\n"
-		"return lerp(Blended, Clouds.rgb, saturate(Clouds.a * saturate(PaintedCloudOpacity)));"
+		"float3 Result = lerp(Behind, OptBox, saturate(SkyboxBlend)) + MoonRGB * lerp(1.0, 0.25, StormCurve) + Rainbow * (1.0 - StormCurve * 0.85);\n"
+		"[branch] if (UseProcLayers > 0.5)\n"
+		"{\n"
+		"    float4 MetaArr[4]    = { L0_Meta,    L1_Meta,    L2_Meta,    L3_Meta };\n"
+		"    float4 ShapeAArr[4]  = { L0_ShapeA,  L1_ShapeA,  L2_ShapeA,  L3_ShapeA };\n"
+		"    float4 ShapeBArr[4]  = { L0_ShapeB,  L1_ShapeB,  L2_ShapeB,  L3_ShapeB };\n"
+		"    float4 ShapeCArr[4]  = { L0_ShapeC,  L1_ShapeC,  L2_ShapeC,  L3_ShapeC };\n"
+		"    float4 ShadeAArr[4]  = { L0_ShadeA,  L1_ShadeA,  L2_ShadeA,  L3_ShadeA };\n"
+		"    float4 ShadeBArr[4]  = { L0_ShadeB,  L1_ShadeB,  L2_ShadeB,  L3_ShadeB };\n"
+		"    float4 MotionArr[4]  = { L0_Motion,  L1_Motion,  L2_Motion,  L3_Motion };\n"
+		"    float4 ColLitArr[4]  = { L0_ColLit,  L1_ColLit,  L2_ColLit,  L3_ColLit };\n"
+		"    float4 ColMidArr[4]  = { L0_ColMid,  L1_ColMid,  L2_ColMid,  L3_ColMid };\n"
+		"    float4 ColShadArr[4] = { L0_ColShad, L1_ColShad, L2_ColShad, L3_ColShad };\n"
+		"    float4 ColOutArr[4]  = { L0_ColOut,  L1_ColOut,  L2_ColOut,  L3_ColOut };\n"
+		"    float4 ColRimArr[4]  = { L0_ColRim,  L1_ColRim,  L2_ColRim,  L3_ColRim };\n"
+		"    [loop]\n"
+		"    for (int li = 0; li < 4; li++)\n"
+		"    {\n"
+		"        [branch] if (MetaArr[li].x > 0.5 && ShapeCArr[li].w > 0.001)\n"
+		"        {\n"
+		"            float4 LayerRGBA = JW_EvalProceduralCloudLayer(\n"
+		"                Ray, SunDir, MoonDir, NightFactor, Storminess,\n"
+		"                LightningFlash, LightningColor, RenderMode,\n"
+		"                MetaArr[li], ShapeAArr[li], ShapeBArr[li], ShapeCArr[li],\n"
+		"                ShadeAArr[li], ShadeBArr[li], MotionArr[li],\n"
+		"                ColLitArr[li], ColMidArr[li], ColShadArr[li], ColOutArr[li], ColRimArr[li],\n"
+		"                CABuffer, CABufferSampler, CABufferValid,\n"
+		"                VoxelBuffer, VoxelBufferSampler, VoxelBufferValid);\n"
+		"            Result = lerp(Result, LayerRGBA.rgb, saturate(LayerRGBA.a));\n"
+		"        }\n"
+		"    }\n"
+		"}\n"
+		"else if (StormCurve > 0.001)\n"
+		"{\n"
+		"    float3 D = normalize(Ray);\n"
+		"    float Horizon = smoothstep(0.02, 0.22, D.z);\n"
+		"    float2 P = D.xy / max(D.z + 0.16, 0.16);\n"
+		"    float N = JW_CloudFbm3D(float3(P * 0.65, 0.45));\n"
+		"    float DeckA = smoothstep(lerp(0.68, 0.22, StormCurve), lerp(0.88, 0.62, StormCurve), N) * StormCurve * 0.85 * Horizon;\n"
+		"    float3 StormCol = lerp(lerp(float3(0.09, 0.11, 0.16), float3(0.30, 0.34, 0.42), N), float3(0.03, 0.04, 0.08), saturate(NightFactor));\n"
+		"    Result = lerp(Result, StormCol, DeckA);\n"
+		"}\n"
+		"return Result;"
 	);
-	const FCustomPinArg CompositeInputs[] = {
+
+	TArray<FCustomPinArg> StackInputs = {
 		{ TEXT("SkyBase"), SkyBaseExpr, 0 },
 		{ TEXT("Stars"), ProceduralStarsExpr, 0 },
 		{ TEXT("MoonOcc"), MoonOcc, 0 },
@@ -3698,13 +4397,273 @@ UMaterial* UJWeatherStarterContentCommandlet::CreateAnimeSkyMaterial(
 		{ TEXT("SkyboxExposure"), SkyboxExposureParam, 0 },
 		{ TEXT("MoonRGB"), MoonRGB, 0 },
 		{ TEXT("Rainbow"), RainbowExpr, 0 },
-		{ TEXT("Clouds"), CloudsShadeExpr, 0 },
-		{ TEXT("PaintedCloudOpacity"), PaintedOpacityParam, 0 }
+		{ TEXT("UseProcLayers"), UseProcLayersParam, 0 },
+		{ TEXT("Ray"), Ray, 0 },
+		{ TEXT("SunDir"), SunDirRGB, 0 },
+		{ TEXT("MoonDir"), MoonDirRGB, 0 },
+		{ TEXT("NightFactor"), NightFactorParam, 0 },
+		{ TEXT("Storminess"), CloudLightAttenParam, 0 },
+		{ TEXT("LightningFlash"), LightningFlashParam, 0 },
+		{ TEXT("LightningColor"), LightningColorRGB, 0 },
+		{ TEXT("RenderMode"), RenderModeParam, 0 },
+		{ TEXT("CABuffer"), CABufferParam, 0 },
+		{ TEXT("CABufferValid"), CABufferValidParam, 0 },
+		{ TEXT("VoxelBuffer"), VoxelBufferParam, 0 },
+		{ TEXT("VoxelBufferValid"), VoxelBufferValidParam, 0 }
 	};
+
+	static const TCHAR* LayerPinNames[FJWeatherMPCParams::MaxGPUCloudLayers][12] = {
+		{ TEXT("L0_Meta"), TEXT("L0_ShapeA"), TEXT("L0_ShapeB"), TEXT("L0_ShapeC"), TEXT("L0_ShadeA"), TEXT("L0_ShadeB"), TEXT("L0_Motion"), TEXT("L0_ColLit"), TEXT("L0_ColMid"), TEXT("L0_ColShad"), TEXT("L0_ColOut"), TEXT("L0_ColRim") },
+		{ TEXT("L1_Meta"), TEXT("L1_ShapeA"), TEXT("L1_ShapeB"), TEXT("L1_ShapeC"), TEXT("L1_ShadeA"), TEXT("L1_ShadeB"), TEXT("L1_Motion"), TEXT("L1_ColLit"), TEXT("L1_ColMid"), TEXT("L1_ColShad"), TEXT("L1_ColOut"), TEXT("L1_ColRim") },
+		{ TEXT("L2_Meta"), TEXT("L2_ShapeA"), TEXT("L2_ShapeB"), TEXT("L2_ShapeC"), TEXT("L2_ShadeA"), TEXT("L2_ShadeB"), TEXT("L2_Motion"), TEXT("L2_ColLit"), TEXT("L2_ColMid"), TEXT("L2_ColShad"), TEXT("L2_ColOut"), TEXT("L2_ColRim") },
+		{ TEXT("L3_Meta"), TEXT("L3_ShapeA"), TEXT("L3_ShapeB"), TEXT("L3_ShapeC"), TEXT("L3_ShadeA"), TEXT("L3_ShadeB"), TEXT("L3_Motion"), TEXT("L3_ColLit"), TEXT("L3_ColMid"), TEXT("L3_ColShad"), TEXT("L3_ColOut"), TEXT("L3_ColRim") }
+	};
+	static const TCHAR* Suffixes[12] = {
+		TEXT("Meta"), TEXT("ShapeA"), TEXT("ShapeB"), TEXT("ShapeC"),
+		TEXT("ShadeA"), TEXT("ShadeB"), TEXT("Motion"),
+		TEXT("ColLit"), TEXT("ColMid"), TEXT("ColShad"), TEXT("ColOut"), TEXT("ColRim")
+	};
+
+	for (int32 LayerIdx = 0; LayerIdx < FJWeatherMPCParams::MaxGPUCloudLayers; ++LayerIdx)
+	{
+		const int32 BaseY = 1600 + LayerIdx * 620;
+		for (int32 p = 0; p < 12; ++p)
+		{
+			auto* ParamExpr = AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::GetCloudLayerParamName(LayerIdx, Suffixes[p]), -1380, BaseY + p * 50);
+			StackInputs.Add({ LayerPinNames[LayerIdx][p], ParamExpr, 0 });
+		}
+	}
+
 	UMaterialExpressionCustom* FinalSkyExpr = AddCustomExpression(
-		Mat, TEXT("AnimeSkyComposite"), CMOT_Float3, AnimeCompositeHLSL, CompositeInputs, 160, 420);
+		Mat, TEXT("ProceduralSkyCloudComposite"), CMOT_Float3, CallCloudStackHLSL, StackInputs, 220, 620, CloudIncludes);
 
 	Mat->GetEditorOnlyData()->EmissiveColor.Connect(0, FinalSkyExpr);
+
+#if WITH_EDITOR
+	Mat->PostEditChange();
+#endif
+#endif // WITH_EDITORONLY_DATA
+
+	return SaveAssetPackage(Package, Mat, PackageName) ? Mat : nullptr;
+}
+
+UMaterial* UJWeatherStarterContentCommandlet::CreateVolumetricCloudsMaterial(
+	const FString& MountPath,
+	UMaterialParameterCollection* SourceMPC)
+{
+	UVolumeTexture* ShapeNoiseTex = LoadObject<UVolumeTexture>(
+		nullptr, TEXT("/Engine/EngineSky/VolumetricClouds/T_VolumeNoiseShape128.T_VolumeNoiseShape128"));
+	if (!ShapeNoiseTex)
+	{
+		ShapeNoiseTex = LoadObject<UVolumeTexture>(
+			nullptr, TEXT("/Engine/EngineSky/VolumetricClouds/T_VolumeNoiseShape64.T_VolumeNoiseShape64"));
+	}
+	UVolumeTexture* ErosionNoiseTex = LoadObject<UVolumeTexture>(
+		nullptr, TEXT("/Engine/EngineSky/VolumetricClouds/T_VolumeNoiseErosion32.T_VolumeNoiseErosion32"));
+
+	if (!ShapeNoiseTex || !ErosionNoiseTex)
+	{
+		UE_LOG(LogJWeather, Error, TEXT("JWeatherStarterContentCommandlet: failed to load engine volumetric cloud 3D noise textures (Shape=%p, Erosion=%p)."), ShapeNoiseTex, ErosionNoiseTex);
+		return nullptr;
+	}
+
+	const FString PackageName = MountPath + TEXT("/Materials/M_JWeather_VolumetricClouds");
+	UPackage* Package = CreatePackage(*PackageName);
+	if (!Package)
+	{
+		return nullptr;
+	}
+
+	UMaterial* Mat = JWeatherStarterContentInternal::FindOrCreateAsset<UMaterial>(Package, TEXT("M_JWeather_VolumetricClouds"));
+	if (!Mat)
+	{
+		return nullptr;
+	}
+
+	Mat->MaterialDomain = MD_Volume;
+	Mat->BlendMode = BLEND_Additive;
+	Mat->bUsedWithVolumetricCloud = true;
+
+#if WITH_EDITORONLY_DATA
+	using namespace JWeatherStarterContentInternal;
+
+	Mat->GetExpressionCollection().Empty();
+	Mat->GetEditorOnlyData()->BaseColor.Expression = nullptr;
+	Mat->GetEditorOnlyData()->SubsurfaceColor.Expression = nullptr;
+	Mat->GetEditorOnlyData()->EmissiveColor.Expression = nullptr;
+
+	// World space coordinates and cloud sample attributes
+	UMaterialExpressionWorldPosition* WorldPos = AddMaterialExpression<UMaterialExpressionWorldPosition>(Mat, -2200, -560);
+	WorldPos->WorldPositionShaderOffset = WPT_Default;
+	UMaterialExpressionCameraPositionWS* CamPos = AddMaterialExpression<UMaterialExpressionCameraPositionWS>(Mat, -2200, -440);
+	UMaterialExpressionCloudSampleAttribute* CloudSampleAttr = AddMaterialExpression<UMaterialExpressionCloudSampleAttribute>(Mat, -2200, -300);
+	// Output 2 = NormAltitudeInLayer (0 bottom, 1 top), Output 3 = ShadowSampleDistance (0 primary ray, >0 shadow ray)
+
+	// 3D noise volume textures
+	UMaterialExpressionTextureObject* ShapeTexObj = AddVolumeTextureObject(Mat, ShapeNoiseTex, -1800, -140);
+	UMaterialExpressionTextureObject* ErosionTexObj = AddVolumeTextureObject(Mat, ErosionNoiseTex, -1800, 40);
+
+	// Global MPC parameter reads
+	UMaterialExpressionCollectionParameter* SunDirRaw =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_SunDirection, -2200, 220);
+	UMaterialExpressionCollectionParameter* MoonDirRaw =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonDirection, -2200, 340);
+	UMaterialExpressionCollectionParameter* MoonColorRaw =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonColor, -2200, 460);
+	UMaterialExpressionCollectionParameter* WindDirRaw =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_WindDirection, -2200, 580);
+	UMaterialExpressionCollectionParameter* CloudTintRaw =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudTint, -2200, 700);
+	UMaterialExpressionCollectionParameter* CloudLitRaw =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudLitColor, -2200, 820);
+	UMaterialExpressionCollectionParameter* CloudShadowRaw =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudShadowColor, -2200, 940);
+	UMaterialExpressionCollectionParameter* LightningColorRaw =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_LightningColor, -2200, 1060);
+
+	UMaterialExpressionComponentMask* SunDirRGB = AddMaterialComponentMask(Mat, SunDirRaw, true, true, true, false, -1900, 220);
+	UMaterialExpressionComponentMask* MoonDirRGB = AddMaterialComponentMask(Mat, MoonDirRaw, true, true, true, false, -1900, 340);
+	UMaterialExpressionComponentMask* MoonColorRGB = AddMaterialComponentMask(Mat, MoonColorRaw, true, true, true, false, -1900, 460);
+	UMaterialExpressionComponentMask* WindDirRGB = AddMaterialComponentMask(Mat, WindDirRaw, true, true, true, false, -1900, 580);
+	UMaterialExpressionComponentMask* CloudTintRGB = AddMaterialComponentMask(Mat, CloudTintRaw, true, true, true, false, -1900, 700);
+	UMaterialExpressionComponentMask* CloudLitRGB = AddMaterialComponentMask(Mat, CloudLitRaw, true, true, true, false, -1900, 820);
+	UMaterialExpressionComponentMask* CloudShadowRGB = AddMaterialComponentMask(Mat, CloudShadowRaw, true, true, true, false, -1900, 940);
+	UMaterialExpressionComponentMask* LightningColorRGB = AddMaterialComponentMask(Mat, LightningColorRaw, true, true, true, false, -1900, 1060);
+
+	UMaterialExpressionCollectionParameter* WindDriftParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudWindDrift, -1600, 220);
+	UMaterialExpressionCollectionParameter* CloudCovParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudCoverage, -1600, 320);
+	UMaterialExpressionCollectionParameter* CloudDensityParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudDensity, -1600, 420);
+	UMaterialExpressionCollectionParameter* CloudLightAttenParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudLightAttenuation, -1600, 520);
+	UMaterialExpressionCollectionParameter* CloudScaleParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudScaleMultiplier, -1600, 620);
+	UMaterialExpressionCollectionParameter* CloudSeedParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudVariationSeed, -1600, 720);
+	UMaterialExpressionCollectionParameter* CloudShapeWarpParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudShapeWarp, -1600, 820);
+	UMaterialExpressionCollectionParameter* VolOpacityParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_VolumetricCloudOpacity, -1600, 920);
+	UMaterialExpressionCollectionParameter* CumulusWeightParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CumulusWeight, -1600, 1020);
+	UMaterialExpressionCollectionParameter* ToweringWeightParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_ToweringWeight, -1600, 1120);
+	UMaterialExpressionCollectionParameter* MackerelWeightParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MackerelWeight, -1600, 1220);
+	UMaterialExpressionCollectionParameter* CirrusCovParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CirrusCoverage, -1600, 1320);
+	UMaterialExpressionCollectionParameter* StratusWeightParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_StratusWeight, -1600, 1420);
+	UMaterialExpressionCollectionParameter* AnvilWeightParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_AnvilStormWeight, -1600, 1520);
+	UMaterialExpressionCollectionParameter* LenticularWeightParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_LenticularWeight, -1600, 1620);
+	UMaterialExpressionCollectionParameter* NightFactorParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NightFactor, -1600, 1720);
+	UMaterialExpressionCollectionParameter* NightCloudVisParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_NightCloudVisibility, -1600, 1820);
+	UMaterialExpressionCollectionParameter* MoonPhaseParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_MoonPhase, -1600, 1920);
+	UMaterialExpressionCollectionParameter* StylizedBlendParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_StylizedBlend, -1600, 2020);
+	UMaterialExpressionCollectionParameter* CelBandsParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CelShadingBands, -1600, 2120);
+	UMaterialExpressionCollectionParameter* EdgeCrispParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_CloudEdgeCrispness, -1600, 2220);
+	UMaterialExpressionCollectionParameter* RimStrengthParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_RimLightStrength, -1600, 2320);
+	UMaterialExpressionCollectionParameter* LightningFlashParam =
+		AddMaterialMPCParam(Mat, SourceMPC, FJWeatherMPCParams::JW_LightningFlash, -1600, 2420);
+
+	// Fast conservative density node so empty air and disabled clouds skip raymarching cleanly
+	const FCustomPinArg ConservativeInputs[] = {
+		{ TEXT("NormAlt"), CloudSampleAttr, 2 },
+		{ TEXT("VolumetricOpacity"), VolOpacityParam, 0 },
+		{ TEXT("CloudCoverage"), CloudCovParam, 0 },
+		{ TEXT("CloudLightAtten"), CloudLightAttenParam, 0 },
+		{ TEXT("CirrusCoverage"), CirrusCovParam, 0 },
+		{ TEXT("LenticularWeight"), LenticularWeightParam, 0 },
+		{ TEXT("AnvilStormWeight"), AnvilWeightParam, 0 }
+	};
+	UMaterialExpressionCustom* ConservativeExpr = AddCustomExpression(
+		Mat, TEXT("ConservativeDensity"), CMOT_Float3, GVolumetricCloudConservativeHLSL, ConservativeInputs, -300, 480);
+
+	// Main 3D Volumetric Cloud node (outputs Albedo=0, Extinction=1, Emissive=2)
+	const FCustomPinArg CloudInputs[] = {
+		{ TEXT("WorldPos"), WorldPos, 0 },
+		{ TEXT("CamPos"), CamPos, 0 },
+		{ TEXT("NormAlt"), CloudSampleAttr, 2 },
+		{ TEXT("ShadowDist"), CloudSampleAttr, 3 },
+		{ TEXT("ShapeTex"), ShapeTexObj, 0 },
+		{ TEXT("ErosionTex"), ErosionTexObj, 0 },
+		{ TEXT("SunDir"), SunDirRGB, 0 },
+		{ TEXT("MoonDir"), MoonDirRGB, 0 },
+		{ TEXT("MoonColor"), MoonColorRGB, 0 },
+		{ TEXT("WindDir"), WindDirRGB, 0 },
+		{ TEXT("WindDrift"), WindDriftParam, 0 },
+		{ TEXT("CloudCoverage"), CloudCovParam, 0 },
+		{ TEXT("CloudDensity"), CloudDensityParam, 0 },
+		{ TEXT("CloudLightAtten"), CloudLightAttenParam, 0 },
+		{ TEXT("CloudScale"), CloudScaleParam, 0 },
+		{ TEXT("CloudSeed"), CloudSeedParam, 0 },
+		{ TEXT("CloudShapeWarp"), CloudShapeWarpParam, 0 },
+		{ TEXT("CloudTint"), CloudTintRGB, 0 },
+		{ TEXT("VolumetricOpacity"), VolOpacityParam, 0 },
+		{ TEXT("CumulusWeight"), CumulusWeightParam, 0 },
+		{ TEXT("ToweringWeight"), ToweringWeightParam, 0 },
+		{ TEXT("MackerelWeight"), MackerelWeightParam, 0 },
+		{ TEXT("CirrusCoverage"), CirrusCovParam, 0 },
+		{ TEXT("StratusWeight"), StratusWeightParam, 0 },
+		{ TEXT("AnvilStormWeight"), AnvilWeightParam, 0 },
+		{ TEXT("LenticularWeight"), LenticularWeightParam, 0 },
+		{ TEXT("NightFactor"), NightFactorParam, 0 },
+		{ TEXT("NightCloudVis"), NightCloudVisParam, 0 },
+		{ TEXT("MoonPhase"), MoonPhaseParam, 0 },
+		{ TEXT("StylizedBlend"), StylizedBlendParam, 0 },
+		{ TEXT("CelShadingBands"), CelBandsParam, 0 },
+		{ TEXT("CloudEdgeCrispness"), EdgeCrispParam, 0 },
+		{ TEXT("RimLightStrength"), RimStrengthParam, 0 },
+		{ TEXT("CloudLitColor"), CloudLitRGB, 0 },
+		{ TEXT("CloudShadowColor"), CloudShadowRGB, 0 },
+		{ TEXT("LightningFlash"), LightningFlashParam, 0 },
+		{ TEXT("LightningColor"), LightningColorRGB, 0 }
+	};
+	UMaterialExpressionCustom* VolCloudExpr = AddCustomExpression(
+		Mat, TEXT("JWeatherVolumetricClouds3D"), CMOT_Float3, GVolumetricCloudsHLSL, CloudInputs, -300, -120);
+
+	FCustomOutput ExtinctionOut;
+	ExtinctionOut.OutputName = TEXT("Extinction");
+	ExtinctionOut.OutputType = CMOT_Float3;
+	VolCloudExpr->AdditionalOutputs.Add(ExtinctionOut);
+
+	FCustomOutput EmissiveOut;
+	EmissiveOut.OutputName = TEXT("Emissive");
+	EmissiveOut.OutputType = CMOT_Float3;
+	VolCloudExpr->AdditionalOutputs.Add(EmissiveOut);
+#if WITH_EDITOR
+	VolCloudExpr->RebuildOutputs();
+#endif
+
+	// MD_Volume pin mapping: BaseColor = Albedo, SubsurfaceColor = Extinction, EmissiveColor = Emissive
+	Mat->GetEditorOnlyData()->BaseColor.Connect(0, VolCloudExpr);
+	Mat->GetEditorOnlyData()->SubsurfaceColor.Connect(1, VolCloudExpr);
+	Mat->GetEditorOnlyData()->EmissiveColor.Connect(2, VolCloudExpr);
+
+	UMaterialExpressionVolumetricAdvancedMaterialOutput* VolAdvOut =
+		AddMaterialExpression<UMaterialExpressionVolumetricAdvancedMaterialOutput>(Mat, 260, 380);
+	VolAdvOut->ConstPhaseG = 0.58f;
+	VolAdvOut->ConstPhaseG2 = -0.25f;
+	VolAdvOut->ConstPhaseBlend = 0.25f;
+	VolAdvOut->MultiScatteringApproximationOctaveCount = 1;
+	VolAdvOut->ConstMultiScatteringContribution = 0.65f;
+	VolAdvOut->ConstMultiScatteringOcclusion = 0.45f;
+	VolAdvOut->ConstMultiScatteringEccentricity = 0.55f;
+	VolAdvOut->bRayMarchVolumeShadow = true;
+	VolAdvOut->bGroundContribution = false;
+	VolAdvOut->bGrayScaleMaterial = false;
+	VolAdvOut->ConservativeDensity.Connect(0, ConservativeExpr);
 
 #if WITH_EDITOR
 	Mat->PostEditChange();
@@ -4262,6 +5221,10 @@ bool UJWeatherStarterContentCommandlet::GenerateStarterNiagaraSystems(
 			UE_LOG(LogJWeather, Error, TEXT("JWeatherStarterContentCommandlet: failed to create package '%s'."), *PackageName);
 			bAllSucceeded = false;
 			continue;
+		}
+		if (!Package->IsFullyLoaded())
+		{
+			Package->FullyLoad();
 		}
 
 		UNiagaraSystem* System = NewObject<UNiagaraSystem>(

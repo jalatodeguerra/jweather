@@ -81,3 +81,65 @@ bool UJWeatherBlueprintLibrary::GetStylizedFragment(const FJWeatherState& State,
 {
 	return TryGetFragment(State, OutFragment);
 }
+
+void UJWeatherBlueprintLibrary::SetSkyStylePreservingClouds(FJWeatherState& State, EJWeatherSkyStyle NewSkyStyle)
+{
+	FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.SetSkyStylePreservingClouds(NewSkyStyle);
+}
+
+void UJWeatherBlueprintLibrary::SetCloudRenderMode(FJWeatherState& State, EJWeatherCloudRenderMode NewRenderMode)
+{
+	FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.CloudRenderMode = NewRenderMode;
+	Stylized.bUseProceduralCloudLayers = true;
+	Stylized.EnsureDefaultCloudLayers(1);
+}
+
+void UJWeatherBlueprintLibrary::SetCloudLayerShape(FJWeatherState& State, int32 LayerIndex, EJWeatherCloudShape NewShape)
+{
+	FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.bUseProceduralCloudLayers = true;
+	const int32 ClampedIndex = FMath::Max(0, LayerIndex);
+	Stylized.EnsureDefaultCloudLayers(ClampedIndex + 1);
+	Stylized.CloudLayers[ClampedIndex].SetShapePreservingShading(NewShape);
+}
+
+void UJWeatherBlueprintLibrary::SetCloudLayerShader(FJWeatherState& State, int32 LayerIndex, EJWeatherCloudShader NewShader)
+{
+	FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.bUseProceduralCloudLayers = true;
+	const int32 ClampedIndex = FMath::Max(0, LayerIndex);
+	Stylized.EnsureDefaultCloudLayers(ClampedIndex + 1);
+	Stylized.CloudLayers[ClampedIndex].SetShaderPreservingShape(NewShader);
+}
+
+void UJWeatherBlueprintLibrary::SetCloudLayerGenerationMethod(FJWeatherState& State, int32 LayerIndex, EJWeatherCloudGenerationMethod NewMethod)
+{
+	FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.bUseProceduralCloudLayers = true;
+	const int32 ClampedIndex = FMath::Max(0, LayerIndex);
+	Stylized.EnsureDefaultCloudLayers(ClampedIndex + 1);
+	Stylized.CloudLayers[ClampedIndex].SetGenerationMethodPreservingAll(NewMethod);
+}
+
+int32 UJWeatherBlueprintLibrary::AddOrUpdateCloudLayer(FJWeatherState& State, int32 LayerIndex, const FJWeatherCloudLayerConfig& LayerConfig)
+{
+	FJWeatherStylizedFragment& Stylized = State.FindOrAddFragment<FJWeatherStylizedFragment>();
+	Stylized.bUseProceduralCloudLayers = true;
+	if (LayerIndex >= 0 && Stylized.CloudLayers.IsValidIndex(LayerIndex))
+	{
+		Stylized.CloudLayers[LayerIndex] = LayerConfig;
+		return LayerIndex;
+	}
+	return Stylized.CloudLayers.Add(LayerConfig);
+}
+
+EJWeatherSkyStyle UJWeatherBlueprintLibrary::GetEffectiveSkyStyle(const FJWeatherState& State)
+{
+	if (const FJWeatherStylizedFragment* Stylized = State.FindFragment<FJWeatherStylizedFragment>())
+	{
+		return Stylized->ResolveEffectiveSkyStyle();
+	}
+	return EJWeatherSkyStyle::Physical;
+}

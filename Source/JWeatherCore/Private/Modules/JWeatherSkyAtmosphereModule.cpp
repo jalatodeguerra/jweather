@@ -368,21 +368,46 @@ void UJWeatherSkyAtmosphereModule::RefreshSceneBindings()
 			}
 		}
 
+		// Match UE FScene::ProcessAtmosphereLightAddition_RenderThread: pick the brightest visible
+		// AtmosphereSunLightIndex == 0 directional light as the authoritative sun, falling back to any visible directional light.
+		float BestSunLuminance = -1.0f;
+		UDirectionalLightComponent* FallbackDirLight = nullptr;
+		float FallbackLuminance = -1.0f;
 		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
 		{
 			if (UDirectionalLightComponent* Comp = Cast<UDirectionalLightComponent>(It->GetLightComponent()))
 			{
-				if (Comp->IsUsedAsAtmosphereSunLight() && Comp->GetAtmosphereSunLightIndex() == 0 && !BoundSunLight.IsValid())
+				if (!Comp->IsVisible())
 				{
-					BoundSunLight = Comp;
-					CachedBaseSunIntensity = (Comp == PrevSunLight.Get()) ? PrevBaseSun : Comp->Intensity;
+					continue;
+				}
+				const float Lum = Comp->Intensity * FLinearColor(Comp->GetLightColor()).GetLuminance();
+				if (Comp->IsUsedAsAtmosphereSunLight() && Comp->GetAtmosphereSunLightIndex() == 0)
+				{
+					if (!BoundSunLight.IsValid() || Lum > BestSunLuminance)
+					{
+						BoundSunLight = Comp;
+						BestSunLuminance = Lum;
+						CachedBaseSunIntensity = (Comp == PrevSunLight.Get()) ? PrevBaseSun : Comp->Intensity;
+					}
 				}
 				else if (Comp->GetAtmosphereSunLightIndex() == 1 && !BoundMoonLight.IsValid())
 				{
 					BoundMoonLight = Comp;
 					CachedBaseMoonIntensity = (Comp == PrevMoonLight.Get()) ? PrevBaseMoon : Comp->Intensity;
 				}
+
+				if (!FallbackDirLight || Lum > FallbackLuminance)
+				{
+					FallbackDirLight = Comp;
+					FallbackLuminance = Lum;
+				}
 			}
+		}
+		if (!BoundSunLight.IsValid() && FallbackDirLight)
+		{
+			BoundSunLight = FallbackDirLight;
+			CachedBaseSunIntensity = (FallbackDirLight == PrevSunLight.Get()) ? PrevBaseSun : FallbackDirLight->Intensity;
 		}
 
 		for (TActorIterator<AVolumetricCloud> It(World); It; ++It)
@@ -672,11 +697,20 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	const FJWeatherLightningFragment* LightningFrag = ResolvedState.FindFragment<FJWeatherLightningFragment>();
 	const FJWeatherStylizedFragment* StylizedFrag = ResolvedState.FindFragment<FJWeatherStylizedFragment>();
 
-	// Show photorealistic sky backdrop dome (behind volumetric clouds) unless stylized anime sky takes over.
+	// Show photorealistic sky backdrop dome (behind volumetric clouds) unless stylized/procedural sky dome takes over.
 	if (CurrentSkyRig && CurrentSkyRig->SkyBackdropComponent)
 	{
-		const float StylizedBlend = StylizedFrag ? StylizedFrag->StylizedBlend : 0.0f;
-		const bool bShowBackdrop = (StylizedBlend < 0.5f);
+		const bool bAnyStylized = StylizedFrag && StylizedFrag->IsAnyStylizedSkyOrCloudActive();
+		bool bHasEnabledStylizedModule = false;
+		for (const TObjectPtr<UJWeatherModule>& Module : Subsystem->GetModules())
+		{
+			if (IsValid(Module) && Module->bEnabled && Module->GetClass()->GetName().Contains(TEXT("StylizedSky")))
+			{
+				bHasEnabledStylizedModule = true;
+				break;
+			}
+		}
+		const bool bShowBackdrop = !(bAnyStylized && bHasEnabledStylizedModule);
 		if (CurrentSkyRig->SkyBackdropComponent->GetVisibleFlag() != bShowBackdrop)
 		{
 			CurrentSkyRig->SkyBackdropComponent->SetVisibility(bShowBackdrop);
@@ -686,11 +720,16 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	UpdateSkyBackdropTexture(StylizedFrag);
 
 	const FLinearColor AtmosphereTint = AtmoFrag ? AtmoFrag->AtmosphereTint : FLinearColor::White;
+	const float Storminess = CloudFrag ? FMath::Clamp(CloudFrag->LightAttenuation, 0.0f, 1.0f) : 0.0f;
+	// Smooth storm response curve: 0.0 for Storminess <= 0.05 (preserves Clear preset untouched), smooth ramp through 0.5 -> 1.0.
+	const float StormCurve = FMath::SmoothStep(0.05f, 1.0f, Storminess);
 
-	// Query celestial state from TimeProvider and SkyRig first so fog, skylight, moonlight, MPC, and clouds stay in sync.
+	// Query celestial state from TimeProvider first, falling back to BoundSunLight / BoundMoonLight when no SkyRig is placed.
 	float SunElevationDegrees = 45.0f;
 	float SunHorizonFactor = 1.0f;
 	float MoonHorizonFactor = 0.0f;
+	bool bHasResolvedSunDir = false;
+	FVector SunDirection(0.0, 0.5, 0.866);
 	FVector MoonDirection(0.0f, 0.0f, -1.0f);
 	if (TimeProvider)
 	{
@@ -699,27 +738,62 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 #endif
 		SunElevationDegrees = IJWeatherTimeProvider::Execute_GetSunElevationDegrees(TimeProvider);
 		SunHorizonFactor = AJWeatherDefaultSkyRig::ComputeTwilightFade(SunElevationDegrees);
+		SunDirection = IJWeatherTimeProvider::Execute_GetSunDirection(TimeProvider).GetSafeNormal();
+		bHasResolvedSunDir = !SunDirection.IsNearlyZero();
 		MoonDirection = IJWeatherTimeProvider::Execute_GetMoonDirection(TimeProvider).GetSafeNormal();
+		const float MoonElevationDegrees = FMath::RadiansToDegrees(
+			FMath::Asin(FMath::Clamp(static_cast<float>(MoonDirection.Z), -1.0f, 1.0f)));
+		MoonHorizonFactor = AJWeatherDefaultSkyRig::ComputeTwilightFade(MoonElevationDegrees);
+	}
+	else if (const UDirectionalLightComponent* BoundSun = BoundSunLight.Get())
+	{
+		const FVector SunDir = (-BoundSun->GetForwardVector()).GetSafeNormal();
+		if (!SunDir.IsNearlyZero())
+		{
+			SunDirection = SunDir;
+			bHasResolvedSunDir = true;
+		}
+		SunElevationDegrees = FMath::RadiansToDegrees(
+			FMath::Asin(FMath::Clamp(static_cast<float>(SunDir.Z), -1.0f, 1.0f)));
+		SunHorizonFactor = AJWeatherDefaultSkyRig::ComputeTwilightFade(SunElevationDegrees);
+		MoonDirection = -SunDir;
+		if (const UDirectionalLightComponent* BoundMoon = BoundMoonLight.Get())
+		{
+			const FVector MoonFwd = BoundMoon->GetForwardVector();
+			if (!MoonFwd.IsNearlyZero())
+			{
+				MoonDirection = (-MoonFwd).GetSafeNormal();
+			}
+		}
 		const float MoonElevationDegrees = FMath::RadiansToDegrees(
 			FMath::Asin(FMath::Clamp(static_cast<float>(MoonDirection.Z), -1.0f, 1.0f)));
 		MoonHorizonFactor = AJWeatherDefaultSkyRig::ComputeTwilightFade(MoonElevationDegrees);
 	}
 
 	const float NightFactor = AJWeatherDefaultSkyRig::ComputeNightFactor(SunElevationDegrees);
+	const float DayFactor = 1.0f - NightFactor;
 	const float MoonPhase = CurrentSkyRig ? CurrentSkyRig->GetEffectiveMoonPhase() : 1.0f;
 	const float PhaseLighting = FMath::Pow(FMath::Clamp(MoonPhase, 0.0f, 1.0f), 1.35f);
 	const FLinearColor MoonLightColor = CurrentSkyRig ? CurrentSkyRig->MoonLightColor : FLinearColor(0.58f, 0.72f, 1.0f, 1.0f);
 	const float NightSkyLightMin = CurrentSkyRig ? FMath::Max(0.0f, CurrentSkyRig->NightSkyLightMinimumIntensity) : NightSkyLightMinimumFallback;
 
 	// SkyAtmosphereComponent — UE 5.9 StateStream fast-path setters only.
-	if (AtmoFrag)
+	// Desaturate and dampen Rayleigh scattering while lifting Mie haze at high Storminess so physical skies read as overcast slate instead of vivid clear blue.
+	if (USkyAtmosphereComponent* SkyAtmo = BoundSkyAtmosphere.Get())
 	{
-		if (USkyAtmosphereComponent* SkyAtmo = BoundSkyAtmosphere.Get())
+		const float RayMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->RayleighScatteringMultiplier) : 1.0f;
+		const float MieMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->MieScatteringMultiplier) : 1.0f;
+		const FLinearColor BaseRay = CachedBaseRayleighScattering * RayMult * AtmosphereTint;
+		const float RayLum = BaseRay.GetLuminance();
+		const FLinearColor DesatRay(RayLum * 0.92f, RayLum * 0.96f, RayLum * 1.04f, 1.0f);
+		const FLinearColor StormRay = FMath::Lerp(BaseRay, DesatRay, StormCurve * 0.85f)
+			* FMath::Lerp(1.0f, 0.34f, StormCurve * DayFactor);
+		SkyAtmo->SetRayleighScattering(StormRay);
+
+		const float StormMieScale = CachedBaseMieScatteringScale * MieMult * FMath::Lerp(1.0f, 3.8f, StormCurve);
+		SkyAtmo->SetMieScatteringScale(StormMieScale);
+		if (AtmoFrag)
 		{
-			SkyAtmo->SetRayleighScattering(
-				CachedBaseRayleighScattering * FMath::Max(0.0f, AtmoFrag->RayleighScatteringMultiplier) * AtmosphereTint);
-			SkyAtmo->SetMieScatteringScale(
-				CachedBaseMieScatteringScale * FMath::Max(0.0f, AtmoFrag->MieScatteringMultiplier));
 			SkyAtmo->SetAerialPespectiveViewDistanceScale(
 				FMath::Max(0.0f, AtmoFrag->AerialPerspectiveDistanceScale));
 		}
@@ -730,11 +804,14 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	{
 		if (UExponentialHeightFogComponent* Fog = BoundHeightFog.Get())
 		{
-			Fog->SetFogDensity(FMath::Max(0.0f, FogFrag->FogDensity));
+			const float StormFogDensityMult = FMath::Lerp(1.0f, 2.35f, StormCurve);
+			Fog->SetFogDensity(FMath::Max(0.0f, FogFrag->FogDensity * StormFogDensityMult));
 			Fog->SetFogHeightFalloff(FMath::Max(0.0f, FogFrag->FogHeightFalloff));
 			Fog->SetStartDistance(FMath::Max(0.0f, FogFrag->StartDistance));
 			Fog->SetEndDistance(FMath::Max(0.0f, FogFrag->EndDistance));
-			const FLinearColor DayFogColor = FogFrag->FogInscatteringColor * AtmosphereTint;
+			const FLinearColor ClearDayFogColor = FogFrag->FogInscatteringColor * AtmosphereTint;
+			const FLinearColor StormDayFogColor(0.22f, 0.25f, 0.31f, 1.0f);
+			const FLinearColor DayFogColor = FMath::Lerp(ClearDayFogColor, StormDayFogColor, StormCurve * 0.86f);
 			const FLinearColor NightFogColor = FMath::Lerp(
 				FLinearColor(0.002f, 0.004f, 0.010f, 1.0f),
 				FLinearColor(0.018f, 0.028f, 0.055f, 1.0f),
@@ -750,32 +827,41 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	if (USkyLightComponent* SkyLight = BoundSkyLight.Get())
 	{
 		const float SkyLightMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->SkyLightIntensityMultiplier) : 1.0f;
-		const float DayTargetSkyLight = FMath::Max(0.0f, CachedBaseSkyLightIntensity * SkyLightMult);
+		const float StormSkyLightAtten = FMath::Lerp(1.0f, 0.55f, StormCurve);
+		const float DayTargetSkyLight = FMath::Max(0.0f, CachedBaseSkyLightIntensity * SkyLightMult * StormSkyLightAtten);
 		const float NightTargetSkyLight = FMath::Lerp(0.015f, FMath::Max(0.26f, NightSkyLightMin * 4.0f), PhaseLighting);
 		const float TargetSkyLightIntensity = FMath::Max(
 			0.0f,
 			FMath::Lerp(DayTargetSkyLight, NightTargetSkyLight, NightFactor) + FlashBoost);
 		SkyLight->SetIntensity(TargetSkyLightIntensity);
 
+		const FLinearColor StormDayTint = FMath::Lerp(AtmosphereTint, FLinearColor(0.68f, 0.72f, 0.80f, 1.0f), StormCurve * 0.72f);
 		const FLinearColor NightSkyLightTint(0.28f, 0.38f, 0.68f, 1.0f);
-		SkyLight->SetLightColor(FMath::Lerp(AtmosphereTint, NightSkyLightTint * AtmosphereTint, NightFactor));
+		SkyLight->SetLightColor(FMath::Lerp(StormDayTint, NightSkyLightTint * AtmosphereTint, NightFactor));
 	}
 
 	// Directional lights (Sun/Moon) — fast-path SetIntensity / SetLightColor + guarded light shaft updates.
 	const float BaseSun = CurrentSkyRig ? CurrentSkyRig->BaseSunIntensity : CachedBaseSunIntensity;
 	const float BaseMoon = CurrentSkyRig ? CurrentSkyRig->BaseMoonIntensity : CachedBaseMoonIntensity;
+	const bool bStylizedSkyOwnsSun = StylizedFrag
+		&& (StylizedFrag->ResolveEffectiveSkyStyle() != EJWeatherSkyStyle::Physical);
 
 	if (UDirectionalLightComponent* SunLight = BoundSunLight.Get())
 	{
 		const float SunMult = AtmoFrag ? FMath::Max(0.0f, AtmoFrag->SunIntensityMultiplier) : 1.0f;
+		const float StormSunAtten = FMath::Lerp(1.0f, 0.28f, StormCurve);
 		const float TargetSunIntensity = (SunElevationDegrees <= -4.0f)
 			? 0.0f
-			: FMath::Max(0.0f, BaseSun * SunMult * SunHorizonFactor + FlashBoost);
+			: FMath::Max(0.0f, BaseSun * SunMult * SunHorizonFactor * StormSunAtten + FlashBoost);
 		SunLight->SetIntensity(TargetSunIntensity);
-		SunLight->SetLightColor(AtmosphereTint, true);
+		const FLinearColor SunColor = FMath::Lerp(AtmosphereTint, FLinearColor(0.76f, 0.80f, 0.88f, 1.0f), StormCurve * 0.55f);
+		SunLight->SetLightColor(SunColor, true);
 
-		const bool bEnableShafts = AtmoFrag ? AtmoFrag->bEnableLightShafts : true;
-		const float TargetBloomScale = AtmoFrag ? FMath::Clamp(AtmoFrag->LightShaftBloomScale, 0.0f, 2.0f) : 0.35f;
+		// When a Stylized Sky renders its own procedural sun disc & halo, disable screen-space LightShaftBloom
+		// on the directional sun light so UE never draws a competing or doubled sun glow on top of the stylized sky.
+		const bool bEnableShafts = (AtmoFrag ? AtmoFrag->bEnableLightShafts : true) && !bStylizedSkyOwnsSun;
+		const float BaseBloomScale = AtmoFrag ? FMath::Clamp(AtmoFrag->LightShaftBloomScale, 0.0f, 2.0f) : 0.35f;
+		const float TargetBloomScale = BaseBloomScale * FMath::Lerp(1.0f, 0.12f, StormCurve);
 		if (static_cast<bool>(SunLight->bEnableLightShaftBloom) != bEnableShafts)
 		{
 			SunLight->SetEnableLightShaftBloom(bEnableShafts);
@@ -790,11 +876,17 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 		}
 
 		const float SunSize = AtmoFrag ? FMath::Clamp(AtmoFrag->SunSize, 0.2f, 5.0f) : 1.0f;
-		const float DesiredSunAngle = FMath::Clamp(0.5357f * FMath::Pow(SunSize, 1.5f), 0.15f, 8.0f);
+		const float DesiredSunAngle = FMath::Clamp(0.5357f * FMath::Pow(SunSize, 1.45f), 0.15f, 10.0f);
 		if (FMath::Abs(SunLight->LightSourceAngle - DesiredSunAngle) > 0.02f)
 		{
 			SunLight->SetLightSourceAngle(DesiredSunAngle);
 		}
+	}
+
+	// Guard against SkyRig MoonLightComponent ever emitting a second atmospheric sun disc (never modifies unrelated level lights).
+	if (CurrentSkyRig && CurrentSkyRig->MoonLightComponent && CurrentSkyRig->MoonLightComponent->IsUsedAsAtmosphereSunLight())
+	{
+		CurrentSkyRig->MoonLightComponent->SetAtmosphereSunLight(false);
 	}
 
 	if (UDirectionalLightComponent* MoonLight = BoundMoonLight.Get())
@@ -816,6 +908,18 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	if (UMaterialParameterCollectionInstance* MPCInstance = ResolveMPCInstance(Subsystem->GetWorld()))
 	{
 		MPCInstance->SetVectorParameterValue(FJWeatherMPCParams::JW_AtmosphereTint, AtmosphereTint);
+		if (bHasResolvedSunDir)
+		{
+			MPCInstance->SetVectorParameterValue(
+				FJWeatherMPCParams::JW_SunDirection,
+				FLinearColor(static_cast<float>(SunDirection.X), static_cast<float>(SunDirection.Y), static_cast<float>(SunDirection.Z), 0.0f));
+		}
+		MPCInstance->SetScalarParameterValue(
+			FJWeatherMPCParams::JW_SunSize,
+			AtmoFrag ? FMath::Clamp(AtmoFrag->SunSize, 0.2f, 5.0f) : 1.0f);
+		MPCInstance->SetScalarParameterValue(
+			FJWeatherMPCParams::JW_MoonSize,
+			AtmoFrag ? FMath::Clamp(AtmoFrag->MoonSize, 0.2f, 5.0f) : 1.0f);
 		MPCInstance->SetVectorParameterValue(
 			FJWeatherMPCParams::JW_MoonDirection,
 			FLinearColor(static_cast<float>(MoonDirection.X), static_cast<float>(MoonDirection.Y), static_cast<float>(MoonDirection.Z), 0.0f));
@@ -823,6 +927,14 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_MoonPhase, MoonPhase);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_NightFactor, NightFactor);
 		MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_CloudWindDrift, Subsystem->GetAccumulatedCloudWindDrift());
+
+		if (FlashBoost > 0.0f)
+		{
+			MPCInstance->SetScalarParameterValue(FJWeatherMPCParams::JW_LightningFlash, FlashBoost);
+			MPCInstance->SetVectorParameterValue(
+				FJWeatherMPCParams::JW_LightningColor,
+				LightningFrag ? LightningFrag->FlashColor : FLinearColor(0.85f, 0.92f, 1.0f, 1.0f));
+		}
 
 		if (CloudFrag)
 		{
@@ -838,7 +950,8 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 	// Volumetric clouds — single authoritative visibility control (combines opacity & stylized requests).
 	const float VolumetricOpacity = CloudFrag ? FMath::Clamp(CloudFrag->VolumetricCloudOpacity, 0.0f, 1.0f) : 1.0f;
 	const bool bHideCloudForOpacity = CloudFrag && (VolumetricOpacity <= 0.02f);
-	bCloudHiddenByOpacity = bHideCloudForOpacity;
+	const bool bHideForProceduralLayers = StylizedFrag && StylizedFrag->HasActiveProceduralCloudLayers();
+	bCloudHiddenByOpacity = bHideCloudForOpacity || bHideForProceduralLayers;
 	ApplyEffectiveCloudVisibility();
 
 	if (bDriveVolumetricCloudMID && IsValid(CloudMID))
@@ -854,26 +967,29 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			if (!CloudCoverageParamName.IsNone())
 			{
 				const float BaseMappedCoverage = FMath::Lerp(CoverageOutputMin, CoverageOutputMax, FMath::Clamp(CloudFrag->Coverage, 0.0f, 1.0f));
-				const float MappedCoverage = FMath::Clamp(BaseMappedCoverage + StormFactor * 0.14f, CoverageOutputMin, 0.38f);
+				// In UE m_SimpleVolumetricCloud_Inst, coverage around -0.08..-0.04 produces heavy brooding 85-95% overcast with readable billow structure
+				// without collapsing into an opaque featureless black lid (which happens above 0.0 under dimmed storm sun).
+				const float MappedCoverage = FMath::Clamp(FMath::Lerp(BaseMappedCoverage, FMath::Max(BaseMappedCoverage, -0.06f), StormCurve * 0.90f), CoverageOutputMin, 0.28f);
 				CloudMID->SetScalarParameterValue(CloudCoverageParamName, MappedCoverage);
 			}
 			if (!CloudDensityParamName.IsNone())
 			{
-				const float BaseMappedDensity = FMath::Lerp(DensityOutputMin, DensityOutputMax, FMath::Clamp(CloudFrag->Density, 0.0f, 1.0f));
+				const float EffectiveDensity = FMath::Max(FMath::Clamp(CloudFrag->Density, 0.0f, 1.0f), StormCurve * 0.42f);
+				const float BaseMappedDensity = FMath::Lerp(DensityOutputMin, DensityOutputMax, EffectiveDensity);
 				const float MappedDensity = bHideCloudForOpacity
 					? 0.0f
-					: BaseMappedDensity * (1.0f + StormFactor * 0.65f) * VolumetricOpacity;
+					: BaseMappedDensity * (1.0f + StormCurve * 0.15f) * VolumetricOpacity;
 				CloudMID->SetScalarParameterValue(CloudDensityParamName, MappedDensity);
 			}
 			if (!StormCloudsParamName.IsNone())
 			{
-				CloudMID->SetScalarParameterValue(StormCloudsParamName, StormFactor * 0.60f);
+				CloudMID->SetScalarParameterValue(StormCloudsParamName, StormCurve * 0.20f);
 			}
 			const float NightCloudVis = FMath::Clamp(CloudFrag->NightCloudVisibility, 0.0f, 2.0f);
 			if (!CloudAlbedoParamName.IsNone())
 			{
-				const FLinearColor DayStormSlate(0.32f, 0.36f, 0.44f, 1.0f);
-				const FLinearColor DayCloudAlbedo = FMath::Lerp(CloudFrag->CloudTint, DayStormSlate, StormFactor * 0.72f);
+				const FLinearColor DayStormSlate(0.64f, 0.68f, 0.76f, 1.0f);
+				const FLinearColor DayCloudAlbedo = FMath::Lerp(CloudFrag->CloudTint, DayStormSlate, StormCurve * 0.75f);
 				const float MoonCloudScale = FMath::Lerp(0.10f, 1.15f, PhaseLighting) * NightCloudVis;
 				const FLinearColor NightTintMix = FMath::Lerp(FLinearColor::White, CloudFrag->CloudTint, 0.45f);
 				const float NightStormDim = FMath::Lerp(1.0f, 0.55f, StormFactor);
@@ -888,7 +1004,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			}
 			if (!StormAlbedoParamName.IsNone())
 			{
-				const FLinearColor DayStormAlbedo(0.24f, 0.28f, 0.36f, 0.45f);
+				const FLinearColor DayStormAlbedo(0.52f, 0.56f, 0.64f, 0.45f);
 				const float NightStormBoost = FMath::Lerp(0.30f, 1.0f, PhaseLighting) * NightCloudVis;
 				const FLinearColor NightStormAlbedo(0.24f * NightStormBoost, 0.28f * NightStormBoost, 0.42f * NightStormBoost, 0.45f);
 				const FLinearColor StormAlbedo = FMath::Lerp(DayStormAlbedo, NightStormAlbedo, NightFactor);
@@ -896,7 +1012,7 @@ void UJWeatherSkyAtmosphereModule::ApplyWeatherState_Implementation(const FJWeat
 			}
 			if (!MultiscatterParamName.IsNone())
 			{
-				const FLinearColor DayMultiscatter(0.5f, 0.5f, 0.25f, 1.0f);
+				const FLinearColor DayMultiscatter(FMath::Lerp(0.5f, 0.92f, StormCurve), FMath::Lerp(0.5f, 0.72f, StormCurve), 0.25f, 1.0f);
 				const FLinearColor NightMultiscatter(0.75f, 0.45f, 0.25f, 1.0f);
 				CloudMID->SetVectorParameterValue(
 					MultiscatterParamName,

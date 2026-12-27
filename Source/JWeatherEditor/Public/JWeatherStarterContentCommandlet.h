@@ -24,8 +24,9 @@ enum TextureAddress : int;
  * - 3 optional equirectangular skybox textures under /JWeather/Skyboxes/
  * - MF_JWeatherSurface (wetness, puddles with animated ripples, snow top-projection, frost sheen)
  * - MF_JWeatherFoliageWind (WorldPositionOffset sway + leaf flutter driven by wind MPC parameters)
- * - M_JWeather_SkyBackdrop (bIsSky physical sky backdrop behind volumetric clouds: SkyAtmosphereViewLuminance, Procedural Starry Night, Optional Skybox, scalable Moon, Double Rainbow, 7-layer domain-warped painted clouds)
- * - M_JWeather_AnimeSky (bIsSky stylized sky dome with gradient, scalable crisp sun disc/halo, Procedural Starry Night, Optional Skybox, scalable textured Moon, double rainbow, 7-layer domain-warped painterly clouds)
+ * - M_JWeather_SkyBackdrop (bIsSky physical sky backdrop behind volumetric clouds: SkyAtmosphereViewLuminance, SkyAtmosphereLightDiskLuminance with scalable sun disk, solar corona, Procedural Starry Night, Optional Skybox, scalable Moon, Double Rainbow, optional painted clouds)
+ * - M_JWeather_AnimeSky (bIsSky stylized sky dome with gradient, scalable crisp sun disc/halo, Procedural Starry Night, Optional Skybox, scalable textured Moon, double rainbow, optional painterly clouds)
+ * - M_JWeather_VolumetricClouds (MD_Volume real 3D raymarched volumetric cloud material using UE 5.9 3D noise textures, 6 3D cloud shapes, domain warp, storm sculpting, anime/toon cel shading, rim light, moonlit night visibility, and lightning flash)
  * - MF_JWeatherStylizedSurface (cel-banded wetness darkening and crisp step-edge snow accumulation)
  * - 11 starter UJWeatherPreset assets (Clear, Overcast, Rain, Thunderstorm, HeavySnow, Foggy, AnimeClear, AnimeSunset, ToonStorm, StarryNight, AfterRainRainbow)
  * - DA_JWeather_DefaultTransitionGraph (weighted bidirectional transition graph)
@@ -79,6 +80,9 @@ private:
 		UTexture2D* LenticularTex,
 		UTexture2D* MoonTex,
 		UTexture2D* DefaultSkyboxTex);
+	UMaterial* CreateVolumetricCloudsMaterial(
+		const FString& MountPath,
+		UMaterialParameterCollection* SourceMPC);
 	UMaterial* CreateMoonDiscMaterial(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UMaterialFunction* CreateStylizedSurfaceMaterialFunction(const FString& MountPath, UMaterialParameterCollection* SourceMPC);
 	UJWeatherPreset* CreatePresetAsset(const FString& PackagePath, const FString& AssetName, TFunctionRef<void(UJWeatherPreset*)> ConfigureFn);

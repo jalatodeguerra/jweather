@@ -41,6 +41,12 @@ void UJWeatherStylizedSkyModule::DeinitializeModule_Implementation()
 	}
 	RestoreVolumetricCloudVisibility();
 	StylizedSkyMID = nullptr;
+	CellularAutomataBufferTex = nullptr;
+	VoxelVolumeBufferTex = nullptr;
+	CellularAutomataSim = FJWeatherCloudCellularAutomata();
+	VoxelVolumeGrid = FJWeatherCloudVoxelGrid();
+	CachedDisplacedCloudMesh = FJWeatherProceduralCloudMeshData();
+	CachedMeshConfigHash = 0;
 	OriginalStylizedSkyMaterial.Reset();
 	CachedSkyboxTexturePath.Reset();
 	FailedSkyDomeMeshPath.Reset();
@@ -65,11 +71,18 @@ void UJWeatherStylizedSkyModule::ApplyWeatherState_Implementation(const FJWeathe
 
 	const FJWeatherStylizedFragment* Stylized = ResolvedState.FindFragment<FJWeatherStylizedFragment>();
 	const float StylizedBlend = Stylized ? FMath::Clamp(Stylized->StylizedBlend, 0.0f, 1.0f) : 0.0f;
+	const bool bHasProceduralCloudLayers = Stylized && Stylized->HasActiveProceduralCloudLayers();
+	const bool bAnyStylizedActive = Stylized
+		? (Stylized->ResolveEffectiveSkyStyle() != EJWeatherSkyStyle::Physical || bHasProceduralCloudLayers || StylizedBlend >= ActivationThreshold)
+		: false;
 
 	const FJWeatherCloudFragment* CloudFrag = ResolvedState.FindFragment<FJWeatherCloudFragment>();
 	const float VolumetricCloudOpacity = CloudFrag ? FMath::Clamp(CloudFrag->VolumetricCloudOpacity, 0.0f, 1.0f) : 1.0f;
 
-	const bool bHideForStylized = !bAllowHybridVolumetricClouds && bHidePhotorealVolumetricCloudsWhenStylized && (StylizedBlend >= 0.5f);
+	// Hide UE's default photoreal volumetric cloud component when procedural stylized cloud layers own cloud rendering,
+	// while keeping it visible for mixed modes like (Anime Sky + Default/Physical Clouds).
+	const bool bHideForStylized = bHasProceduralCloudLayers
+		|| (!bAllowHybridVolumetricClouds && bHidePhotorealVolumetricCloudsWhenStylized && (StylizedBlend >= ActivationThreshold));
 
 	// Coordinate cloud visibility through UJWeatherSkyAtmosphereModule when present to avoid cross-module visibility corruption.
 	UJWeatherSkyAtmosphereModule* SkyAtmoModule = nullptr;
@@ -96,7 +109,7 @@ void UJWeatherStylizedSkyModule::ApplyWeatherState_Implementation(const FJWeathe
 		UpdateVolumetricCloudVisibility(bHideForStylized || bHideForOpacity);
 	}
 
-	if (StylizedBlend < ActivationThreshold)
+	if (!bAnyStylizedActive)
 	{
 		SetSkyDomeVisible(false);
 		return;
@@ -114,7 +127,157 @@ void UJWeatherStylizedSkyModule::ApplyWeatherState_Implementation(const FJWeathe
 			SkyDomeActor->SetActorScale3D(DesiredScale);
 		}
 		UpdateStylizedSkyTexture(Stylized);
+		UpdateProceduralSimulationBuffers(ResolvedState, Stylized, DeltaTime);
 		SetSkyDomeVisible(true);
+	}
+}
+
+UTexture2D* UJWeatherStylizedSkyModule::EnsureRuntimeGridTexture(
+	TObjectPtr<UTexture2D>& TargetTex,
+	int32 Width,
+	int32 Height,
+	bool bNearestFilter)
+{
+	if (IsValid(TargetTex) && TargetTex->GetSizeX() == Width && TargetTex->GetSizeY() == Height)
+	{
+		return TargetTex;
+	}
+
+	UTexture2D* NewTex = UTexture2D::CreateTransient(Width, Height, PF_G8);
+	if (!NewTex)
+	{
+		return nullptr;
+	}
+
+	NewTex->SRGB = false;
+	NewTex->AddressX = TA_Wrap;
+	NewTex->AddressY = TA_Wrap;
+	NewTex->Filter = bNearestFilter ? TF_Nearest : TF_Bilinear;
+	NewTex->CompressionSettings = TC_Grayscale;
+	NewTex->MipGenSettings = TMGS_NoMipmaps;
+	NewTex->UpdateResource();
+	TargetTex = NewTex;
+	return TargetTex;
+}
+
+void UJWeatherStylizedSkyModule::UploadRuntimeGridBytes(UTexture2D* Tex, const TArray<uint8>& Bytes, int32 Width, int32 Height)
+{
+	if (!IsValid(Tex) || Bytes.Num() < Width * Height)
+	{
+		return;
+	}
+
+	FTexturePlatformData* PlatformData = Tex->GetPlatformData();
+	if (!PlatformData || PlatformData->Mips.IsEmpty())
+	{
+		return;
+	}
+
+	FTexture2DMipMap& Mip = PlatformData->Mips[0];
+	if (void* DestData = Mip.BulkData.Lock(LOCK_READ_WRITE))
+	{
+		FMemory::Memcpy(DestData, Bytes.GetData(), Width * Height);
+		Mip.BulkData.Unlock();
+		Tex->UpdateResource();
+	}
+}
+
+void UJWeatherStylizedSkyModule::UpdateProceduralSimulationBuffers(
+	const FJWeatherState& ResolvedState,
+	const FJWeatherStylizedFragment* Stylized,
+	float DeltaTime)
+{
+	if (!Stylized)
+	{
+		return;
+	}
+
+	TArray<FJWeatherCloudLayerConfig> ActiveLayers;
+	Stylized->ResolveEffectiveCloudLayers(ActiveLayers, ResolvedState.FindFragment<FJWeatherCloudFragment>());
+
+	const FJWeatherCloudLayerConfig* CALayer = nullptr;
+	const FJWeatherCloudLayerConfig* VoxelLayer = nullptr;
+	const FJWeatherCloudLayerConfig* MeshLayer = nullptr;
+
+	for (const FJWeatherCloudLayerConfig& Layer : ActiveLayers)
+	{
+		if (!Layer.bEnabled)
+		{
+			continue;
+		}
+		if (!CALayer && Layer.Shape.GenerationMethod == EJWeatherCloudGenerationMethod::CellularAutomata)
+		{
+			CALayer = &Layer;
+		}
+		if (!VoxelLayer && Layer.Shape.GenerationMethod == EJWeatherCloudGenerationMethod::VoxelVolumes)
+		{
+			VoxelLayer = &Layer;
+		}
+		if (!MeshLayer && Layer.Shape.GenerationMethod == EJWeatherCloudGenerationMethod::MeshDisplacement)
+		{
+			MeshLayer = &Layer;
+		}
+	}
+
+	if (CALayer)
+	{
+		CellularAutomataSim.StepSimulation(DeltaTime, *CALayer);
+		TArray<uint8> Bytes;
+		int32 W = 0, H = 0;
+		CellularAutomataSim.FillTextureSliceAtlas(Bytes, W, H);
+		if (UTexture2D* CATex = EnsureRuntimeGridTexture(CellularAutomataBufferTex, W, H, false))
+		{
+			UploadRuntimeGridBytes(CATex, Bytes, W, H);
+			if (IsValid(StylizedSkyMID))
+			{
+				StylizedSkyMID->SetTextureParameterValue(TEXT("CloudCABuffer"), CATex);
+				StylizedSkyMID->SetScalarParameterValue(TEXT("CloudCABufferValid"), 1.0f);
+			}
+		}
+	}
+	else if (IsValid(StylizedSkyMID))
+	{
+		StylizedSkyMID->SetScalarParameterValue(TEXT("CloudCABufferValid"), 0.0f);
+	}
+
+	if (VoxelLayer)
+	{
+		const uint32 PrevHash = VoxelVolumeGrid.CachedConfigHash;
+		const bool bWasInit = VoxelVolumeGrid.bInitialized;
+		VoxelVolumeGrid.Rebuild(*VoxelLayer);
+		if (!bWasInit || PrevHash != VoxelVolumeGrid.CachedConfigHash || !IsValid(VoxelVolumeBufferTex))
+		{
+			TArray<uint8> Bytes;
+			int32 W = 0, H = 0;
+			VoxelVolumeGrid.FillTextureSliceAtlas(Bytes, W, H);
+			if (UTexture2D* VoxTex = EnsureRuntimeGridTexture(VoxelVolumeBufferTex, W, H, true))
+			{
+				UploadRuntimeGridBytes(VoxTex, Bytes, W, H);
+			}
+		}
+		if (IsValid(StylizedSkyMID) && IsValid(VoxelVolumeBufferTex))
+		{
+			StylizedSkyMID->SetTextureParameterValue(TEXT("CloudVoxelBuffer"), VoxelVolumeBufferTex);
+			StylizedSkyMID->SetScalarParameterValue(TEXT("CloudVoxelBufferValid"), 1.0f);
+		}
+	}
+	else if (IsValid(StylizedSkyMID))
+	{
+		StylizedSkyMID->SetScalarParameterValue(TEXT("CloudVoxelBufferValid"), 0.0f);
+	}
+
+	if (MeshLayer)
+	{
+		uint32 MeshHash = GetTypeHash(static_cast<uint8>(MeshLayer->Shape.Shape));
+		MeshHash = HashCombine(MeshHash, GetTypeHash(FMath::RoundToInt(MeshLayer->Shape.Seed * 10.0f)));
+		MeshHash = HashCombine(MeshHash, GetTypeHash(MeshLayer->Shape.PuffCount));
+		MeshHash = HashCombine(MeshHash, GetTypeHash(FMath::RoundToInt(MeshLayer->Shape.Roundness * 100.0f)));
+		MeshHash = HashCombine(MeshHash, GetTypeHash(FMath::RoundToInt(MeshLayer->Motion.Deformation * 100.0f)));
+		if (!CachedDisplacedCloudMesh.IsValid() || CachedMeshConfigHash != MeshHash)
+		{
+			CachedDisplacedCloudMesh = FJWeatherProceduralCloudEvaluator::BuildDisplacedCloudMesh(*MeshLayer, 2);
+			CachedMeshConfigHash = MeshHash;
+		}
 	}
 }
 

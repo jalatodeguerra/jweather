@@ -56,4 +56,25 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "JWeather|Fragments")
 	static bool GetStylizedFragment(const FJWeatherState& State, FJWeatherStylizedFragment& OutFragment);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	static void SetSkyStylePreservingClouds(UPARAM(ref) FJWeatherState& State, EJWeatherSkyStyle NewSkyStyle);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	static void SetCloudRenderMode(UPARAM(ref) FJWeatherState& State, EJWeatherCloudRenderMode NewRenderMode);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	static void SetCloudLayerShape(UPARAM(ref) FJWeatherState& State, int32 LayerIndex, EJWeatherCloudShape NewShape);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	static void SetCloudLayerShader(UPARAM(ref) FJWeatherState& State, int32 LayerIndex, EJWeatherCloudShader NewShader);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	static void SetCloudLayerGenerationMethod(UPARAM(ref) FJWeatherState& State, int32 LayerIndex, EJWeatherCloudGenerationMethod NewMethod);
+
+	UFUNCTION(BlueprintCallable, Category = "JWeather|Stylized")
+	static int32 AddOrUpdateCloudLayer(UPARAM(ref) FJWeatherState& State, int32 LayerIndex, const FJWeatherCloudLayerConfig& LayerConfig);
+
+	UFUNCTION(BlueprintPure, Category = "JWeather|Stylized")
+	static EJWeatherSkyStyle GetEffectiveSkyStyle(const FJWeatherState& State);
 };

@@ -37,7 +37,9 @@ public class JWeatherEditor : ModuleRules
 				"WorkspaceMenuStructure",
 				"InputCore",
 				"ImageWrapper",
-				"Projects"
+				"Projects",
+				"RenderCore",
+				"RHI"
 			}
 		);
 	}
